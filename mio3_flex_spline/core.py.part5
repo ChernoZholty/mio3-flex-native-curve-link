@@ -2841,18 +2841,20 @@ def _select_all_points_of_mio3_path(controller, selected=True):
 
 
 def _refresh_controller_paths_for_draw(controller):
-    """Refresh displayed path from live Curve coordinates without an Edit Mode gate."""
+    """Read the current scene state and refresh this controller's viewport path."""
     try:
         if (
             controller is None
+            or controller.type != 'CURVE'
             or not controller.get(CONTROLLER_TAG, False)
             or not controller.mio3s_live_link
             or not controller.visible_get()
         ):
             return False
         target = controller.mio3s_target
-        if target is None or target.type != 'MESH':
+        if target is None or target.type != 'MESH' or not target.visible_get():
             return False
+
         data = _read_curve_control_data(controller)
         if not data:
             return False
@@ -2864,6 +2866,13 @@ def _refresh_controller_paths_for_draw(controller):
         round_signature = json.dumps(_roundness_signature(roundness), separators=(",", ":"))
         pointer = controller.as_pointer()
         cache = _PATH_DRAW_CACHE.get(pointer)
+
+        # Always bind cached geometry to the CURRENT RNA objects. Undo may
+        # replace datablocks while preserving the visible object name.
+        if cache is not None:
+            cache["controller"] = controller
+            cache["target"] = target
+
         if (
             cache is not None
             and cache.get("control_signature") == path_signature
@@ -2879,6 +2888,8 @@ def _refresh_controller_paths_for_draw(controller):
         _update_controller_draw_cache(controller, paths_local, points)
         cache = _PATH_DRAW_CACHE.get(pointer)
         if cache is not None:
+            cache["controller"] = controller
+            cache["target"] = target
             cache["control_signature"] = path_signature
             cache["roundness_signature"] = round_signature
         return True
@@ -2887,34 +2898,129 @@ def _refresh_controller_paths_for_draw(controller):
         TypeError, AttributeError,
     ) as exc:
         _diag_once(
-            "frame_draw_path_refresh_014",
-            f"Не удалось обновить отображаемый путь: {type(exc).__name__}: {exc}",
+            "frame_draw_path_refresh_015",
+            f"Не удалось прочитать текущий путь сцены: {type(exc).__name__}: {exc}",
         )
         return False
 
 
 def _draw_live_mio3_paths():
-    """Refresh edited paths per redraw; draw cached overlays in Object and Edit Mode."""
+    """Draw paths from current visible scene data; Undo/Redo handlers are not involved."""
+    global _PATH_DRAW_SHADER, _POINT_DRAW_SHADER
     active_keys = set()
     try:
+        # The scene is the source of truth. Re-read every visible linked path on
+        # every viewport redraw, regardless of Object/Edit Mode or cache state.
         for controller in tuple(_controllers()):
             try:
                 if (
-                    not controller.get(CONTROLLER_TAG, False)
+                    controller.type != 'CURVE'
+                    or not controller.get(CONTROLLER_TAG, False)
                     or not controller.mio3s_live_link
                     or not controller.visible_get()
                 ):
                     continue
+                target = controller.mio3s_target
+                if (
+                    target is None
+                    or target.type != 'MESH'
+                    or not target.visible_get()
+                ):
+                    continue
+
                 pointer = controller.as_pointer()
                 active_keys.add(pointer)
-                if controller.mode == 'EDIT' or pointer not in _PATH_DRAW_CACHE:
-                    _refresh_controller_paths_for_draw(controller)
-            except (ReferenceError, RuntimeError, ValueError, TypeError, AttributeError):
+                _refresh_controller_paths_for_draw(controller)
+
+                # Rebind even when the path signature did not change: Blender
+                # may have replaced an RNA datablock as part of Undo/Redo.
+                cache = _PATH_DRAW_CACHE.get(pointer)
+                if cache is not None:
+                    cache["controller"] = controller
+                    cache["target"] = target
+            except (
+                ReferenceError, RuntimeError, ValueError, TypeError, AttributeError,
+            ):
                 continue
         _prune_controller_draw_cache(active_keys)
-    except (ReferenceError, RuntimeError, ValueError, TypeError, AttributeError):
+    except (
+        ReferenceError, RuntimeError, ValueError, TypeError, AttributeError,
+    ):
         pass
-    _PREVIOUS_PATH_DRAW_CALLBACK()
+
+    # Render the fresh scene-derived cache directly. Do not call a previous
+    # draw callback and do not depend on undo_post/redo_post or a recovery timer.
+    try:
+        viewport_size = gpu.state.viewport_get()[2:]
+        gpu.state.depth_test_set('NONE')
+        gpu.state.blend_set('ALPHA')
+
+        for key, cache in tuple(_PATH_DRAW_CACHE.items()):
+            controller = cache.get("controller")
+            target = cache.get("target")
+            try:
+                if (
+                    controller is None
+                    or target is None
+                    or not controller.get(CONTROLLER_TAG, False)
+                    or not controller.mio3s_live_link
+                    or not controller.visible_get()
+                    or not target.visible_get()
+                ):
+                    continue
+            except (ReferenceError, RuntimeError, AttributeError):
+                continue
+
+            batches = _GPU_BATCH_CACHE.get(key)
+            if batches is None or batches["revision"] != cache["revision"]:
+                batches = _build_gpu_batches(key, cache)
+                _GPU_BATCH_CACHE[key] = batches
+
+            gpu.matrix.push()
+            try:
+                gpu.matrix.multiply_matrix(target.matrix_world)
+
+                if batches["paths"]:
+                    _PATH_DRAW_SHADER.bind()
+                    _PATH_DRAW_SHADER.uniform_float("viewportSize", viewport_size)
+                    _PATH_DRAW_SHADER.uniform_float("lineWidth", 2.0)
+                    _PATH_DRAW_SHADER.uniform_float("color", (0.10, 0.72, 1.0, 1.0))
+                    for batch in batches["paths"]:
+                        batch.draw(_PATH_DRAW_SHADER)
+
+                if batches["outer_points"] is not None:
+                    _POINT_DRAW_SHADER.bind()
+                    gpu.state.point_size_set(16.0)
+                    _POINT_DRAW_SHADER.uniform_float("color", (0.015, 0.025, 0.04, 1.0))
+                    batches["outer_points"].draw(_POINT_DRAW_SHADER)
+
+                if batches["normal_points"] is not None:
+                    _POINT_DRAW_SHADER.bind()
+                    gpu.state.point_size_set(10.0)
+                    _POINT_DRAW_SHADER.uniform_float("color", (0.02, 0.88, 1.0, 1.0))
+                    batches["normal_points"].draw(_POINT_DRAW_SHADER)
+
+                if batches["selected_points"] is not None:
+                    _POINT_DRAW_SHADER.bind()
+                    gpu.state.point_size_set(11.0)
+                    _POINT_DRAW_SHADER.uniform_float("color", (1.0, 0.48, 0.04, 1.0))
+                    batches["selected_points"].draw(_POINT_DRAW_SHADER)
+            finally:
+                gpu.matrix.pop()
+    except (
+        ReferenceError, RuntimeError, ValueError, TypeError, AttributeError,
+    ) as exc:
+        _diag_once(
+            "scene_derived_path_draw_015",
+            f"Ошибка отрисовки текущего состояния сцены: {type(exc).__name__}: {exc}",
+        )
+    finally:
+        try:
+            gpu.state.point_size_set(1.0)
+            gpu.state.blend_set('NONE')
+            gpu.state.depth_test_set('LESS_EQUAL')
+        except (RuntimeError, AttributeError):
+            pass
 
 
 def _restore_controller_state_after_undo():
@@ -3498,8 +3604,6 @@ def register_handlers():
 
     for handler_list, callback in (
         (bpy.app.handlers.depsgraph_update_post, _depsgraph_live_sync),
-        (bpy.app.handlers.undo_post, _undo_post_rebuild_controller_cache),
-        (bpy.app.handlers.redo_post, _redo_post_rebuild_controller_cache),
         (bpy.app.handlers.load_post, _migrate_controllers_after_file_load),
     ):
         if callback not in handler_list:
@@ -3510,8 +3614,8 @@ def register_handlers():
     _tag_all_view3d_redraw()
     _diag(
         "0.3.14 registered: one Curve object per visible Mio3 Flex path; "
-        "path-aware Select Linked/Shortest Path; Object Mode-safe overlay; "
-        "cached per-path Mesh mapping; Undo/Redo cache rebuild."
+        "path-aware Select Linked/Shortest Path; viewport redraw reads current "
+        "visible scene data every frame; no Undo/Redo draw callbacks."
     )
 
 
