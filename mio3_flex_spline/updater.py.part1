@@ -163,12 +163,6 @@ def _worker_check_and_download():
         result = {"status": "error", "message": str(exc)}
 
     with _RESULT_LOCK:
-, manifest_text, re.MULTILINE)
-        if match:
-            return _parse_version(match.group(1))
-    except (OSError, ValueError, TypeError):
-        pass
-    return (0, 3, 10)
 
 
 def _parse_version(value):
