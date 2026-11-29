@@ -1,0 +1,37 @@
+name: Materialize Curve Mesh Lab source
+
+on:
+  push:
+    branches:
+      - experiment/curve-mesh-lab-0-4-0
+
+permissions:
+  contents: write
+
+jobs:
+  replace-bootstrap-tree:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Replace temporary bootstrap files with the project
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/curve-mesh-project
+          cat bootstrap/part-00.bin bootstrap/part-01.bin bootstrap/part-02.bin bootstrap/part-03.bin bootstrap/part-04.bin bootstrap/part-05.bin bootstrap/part-06.bin > /tmp/curve-mesh-project.zip
+          unzip -t /tmp/curve-mesh-project.zip
+          unzip -q /tmp/curve-mesh-project.zip -d /tmp/curve-mesh-project
+          test -f /tmp/curve-mesh-project/mio3_flex_spline/__init__.py
+          test -f /tmp/curve-mesh-project/mio3_flex_spline/updater.py
+          test -f /tmp/curve-mesh-project/update.json
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a /tmp/curve-mesh-project/. .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Replace repository with Mio3 Flex Curve Mesh Lab 0.4.0"
+          git push origin "HEAD:experiment/curve-mesh-lab-0-4-0"
