@@ -2853,7 +2853,7 @@ def _refresh_controller_paths_for_draw(controller):
             return None
         target = controller.mio3s_target
         if target is None or target.type != 'MESH' or not target.visible_get():
-            return False
+            return None
 
         data = _read_curve_control_data(controller)
         if not data:
