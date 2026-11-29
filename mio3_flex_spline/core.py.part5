@@ -1010,7 +1010,10 @@ def _update_controller_draw_cache(controller, paths_local, master_points):
     try:
         key = controller.as_pointer()
         bezier_points = _controller_bezier_points(controller)
-        selected = tuple(bool(point.select_control_point) for point in bezier_points)
+        selected = tuple(
+            bool(point.select_control_point or point.select_left_handle or point.select_right_handle)
+            for point in bezier_points
+        )
         markers = [tuple(Vector(point)) for point in master_points]
         _DRAW_CACHE_REVISION += 1
         _PATH_DRAW_CACHE[key] = {
@@ -1035,7 +1038,10 @@ def _refresh_controller_draw_markers(controller, master_points):
         if cache is None:
             return False
         bezier_points = _controller_bezier_points(controller)
-        selected = tuple(bool(point.select_control_point) for point in bezier_points)
+        selected = tuple(
+            bool(point.select_control_point or point.select_left_handle or point.select_right_handle)
+            for point in bezier_points
+        )
         markers = [tuple(Vector(point)) for point in master_points]
         if selected == cache["selected"] and markers == cache["markers"]:
             return False
