@@ -61,7 +61,7 @@ jobs:
               raise SystemExit("Incorrect extension manifest identity/version")
 
           addon = (out / "__init__.py").read_text(encoding="utf-8")
-          if '"version": (0, 3, 8)' not in addon:
+          if '"version": (0, 3, 9)' not in addon:
               raise SystemExit("Incorrect add-on version")
 
           update = json.loads(Path("update.json").read_text(encoding="utf-8"))
