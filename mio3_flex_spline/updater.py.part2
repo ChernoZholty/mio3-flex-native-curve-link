@@ -1,4 +1,3 @@
-        _RESULT = result
 
 
 def _install_files(files):
