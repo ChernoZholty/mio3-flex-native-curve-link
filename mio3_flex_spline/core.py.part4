@@ -257,11 +257,38 @@ _unregister_handlers_before_nurbs_path = unregister_handlers
 
 
 def register_handlers():
+    print("[Mio3 Flex Native Curve Link] DIAG: register_handlers entered")
     # Register the live updater and install the Mio3 Flex hook first. Legacy
     # migration is optional and must never block either of those operations.
-    _register_handlers_before_nurbs_path()
-    if _migrate_controllers_after_file_load not in bpy.app.handlers.load_post:
-        bpy.app.handlers.load_post.append(_migrate_controllers_after_file_load)
+    try:
+        _register_handlers_before_nurbs_path()
+        print("[Mio3 Flex Native Curve Link] DIAG: base handlers registered")
+    except Exception as exc:
+        print(
+            "[Mio3 Flex Native Curve Link] DIAG: base handler registration failed; "
+            f"trying to keep add-on enabled: {type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
+        try:
+            global _ADDON_ENABLED, _TIMER_REGISTERED
+            _ADDON_ENABLED = True
+            if not bpy.app.timers.is_registered(_live_update_timer):
+                bpy.app.timers.register(_live_update_timer, first_interval=0.15, persistent=True)
+            _TIMER_REGISTERED = True
+        except Exception:
+            traceback.print_exc()
+
+    try:
+        if _migrate_controllers_after_file_load not in bpy.app.handlers.load_post:
+            bpy.app.handlers.load_post.append(_migrate_controllers_after_file_load)
+        print("[Mio3 Flex Native Curve Link] DIAG: load_post migration handler registered")
+    except Exception as exc:
+        print(
+            "[Mio3 Flex Native Curve Link] DIAG: could not register load_post handler: "
+            f"{type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
+
     _schedule_controller_migration()
 
 
