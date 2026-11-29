@@ -1688,3 +1688,837 @@ def unregister_handlers():
         pass
     _unregister_handlers_before_nurbs_path()
     _unregister_path_draw_handler()
+
+
+# --- 0.3.12: frame-synchronous path drawing, stable Undo/Redo and native keymap interception ---
+from bpy.props import BoolProperty as _MIO3S_BoolProperty
+
+_PREVIOUS_LIVE_UPDATE_TIMER = _live_update_timer
+_PREVIOUS_PATH_DRAW_CALLBACK = _draw_live_mio3_paths
+_ACTIVE_CONTROL_POINT_BY_CONTROLLER = {}
+_MIO3S_ADDON_KEYMAP_ITEMS = []
+_MIO3S_KEYMAP_REGISTERED = False
+
+
+def _independent_control_layout(controller):
+    """Return flattened Bezier points and their known Mio3 Flex chain indices."""
+    if controller is None or controller.type != 'CURVE':
+        return None
+    if not controller.get(CONTROLLER_INDEPENDENT_CHAINS, False):
+        return None
+    try:
+        counts = [
+            int(value)
+            for value in json.loads(controller.get(CONTROLLER_CHAIN_POINT_COUNTS, "[]"))
+        ]
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    points = _controller_bezier_points(controller)
+    if (
+        not counts
+        or any(count < 2 for count in counts)
+        or sum(counts) != len(points)
+    ):
+        return None
+    chain_for_point = []
+    for chain_index, count in enumerate(counts):
+        chain_for_point.extend([chain_index] * count)
+    return points, counts, chain_for_point
+
+
+def _bezier_point_is_selected(point):
+    return bool(
+        point.select_control_point
+        or point.select_left_handle
+        or point.select_right_handle
+    )
+
+
+def _set_bezier_point_selected(point, selected):
+    value = bool(selected)
+    point.select_control_point = value
+    point.select_left_handle = value
+    point.select_right_handle = value
+
+
+def _capture_active_controller_point(controller):
+    """Track the most recently newly-selected anchor for Blender-like shortest path."""
+    try:
+        pointer = controller.as_pointer()
+        points = _controller_bezier_points(controller)
+        selected = tuple(_bezier_point_is_selected(point) for point in points)
+        cache = _PATH_DRAW_CACHE.get(pointer)
+        previous = cache.get("selected", ()) if cache else ()
+        added = [
+            index
+            for index, state in enumerate(selected)
+            if state and (index >= len(previous) or not previous[index])
+        ]
+        selected_indices = [
+            index for index, state in enumerate(selected) if state
+        ]
+
+        if len(added) == 1:
+            _ACTIVE_CONTROL_POINT_BY_CONTROLLER[pointer] = added[0]
+        elif pointer not in _ACTIVE_CONTROL_POINT_BY_CONTROLLER and selected_indices:
+            _ACTIVE_CONTROL_POINT_BY_CONTROLLER[pointer] = selected_indices[-1]
+        elif (
+            pointer in _ACTIVE_CONTROL_POINT_BY_CONTROLLER
+            and _ACTIVE_CONTROL_POINT_BY_CONTROLLER[pointer] not in selected_indices
+        ):
+            if selected_indices:
+                _ACTIVE_CONTROL_POINT_BY_CONTROLLER[pointer] = selected_indices[-1]
+            else:
+                _ACTIVE_CONTROL_POINT_BY_CONTROLLER.pop(pointer, None)
+    except (ReferenceError, RuntimeError, TypeError, AttributeError):
+        return
+
+
+def _sample_controller_paths_for_draw(controller, control_points, roundness_values):
+    """Build sampled Mio3 paths without touching Mesh data, for immediate viewport drawing."""
+    target = controller.mio3s_target
+    if target is None or target.type != 'MESH':
+        return None
+    segments = max(1, int(controller.get(CONTROLLER_SEGMENTS, 10)))
+    target_inverse = target.matrix_world.inverted_safe()
+    paths_local = []
+
+    if controller.get(CONTROLLER_INDEPENDENT_CHAINS, False):
+        layout = _independent_control_layout(controller)
+        if layout is None:
+            return None
+        _points, chain_counts, _chain_for_point = layout
+        cursor = 0
+        for point_count in chain_counts:
+            chain_points = control_points[cursor:cursor + point_count]
+            chain_roundness = roundness_values[cursor:cursor + point_count]
+            cursor += point_count
+
+            world_points = [
+                target.matrix_world @ Vector(point)
+                for point in chain_points
+            ]
+            sampled = _calc_spline_points_per_point_roundness(
+                [point.to_tuple() for point in world_points],
+                segments,
+                chain_roundness,
+                False,
+            )
+            paths_local.append([
+                tuple(target_inverse @ Vector(point))
+                for point in sampled
+            ])
+        return paths_local
+
+    try:
+        offsets_by_chain = json.loads(controller.get(CONTROLLER_OFFSETS, "[]"))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if not offsets_by_chain:
+        return None
+
+    offsets_by_chain = [
+        _resample_offset_lists(offsets, len(control_points))
+        for offsets in offsets_by_chain
+    ]
+    frames = _path_frames(control_points)
+    for offsets in offsets_by_chain:
+        chain_points = _build_chain_control_points(
+            control_points,
+            frames,
+            offsets,
+        )
+        world_points = [
+            target.matrix_world @ point
+            for point in chain_points
+        ]
+        sampled = _calc_spline_points_per_point_roundness(
+            [point.to_tuple() for point in world_points],
+            segments,
+            roundness_values,
+            False,
+        )
+        paths_local.append([
+            tuple(target_inverse @ Vector(point))
+            for point in sampled
+        ])
+    return paths_local
+
+
+def _refresh_controller_paths_for_draw(controller):
+    """Read the real Curve anchors at draw time and refresh only changed path buffers."""
+    try:
+        if (
+            controller is None
+            or not controller.get(CONTROLLER_TAG, False)
+            or not controller.mio3s_live_link
+            or controller.mode != 'EDIT'
+            or not controller.visible_get()
+        ):
+            return False
+        target = controller.mio3s_target
+        if target is None or target.type != 'MESH' or target.mode == 'EDIT':
+            return False
+
+        data = _read_curve_control_data(controller)
+        if not data:
+            return False
+        control_points, roundness_values = data
+        if len(control_points) < 2:
+            return False
+
+        path_signature = json.dumps(
+            _path_signature(control_points),
+            separators=(",", ":"),
+        )
+        roundness_signature = json.dumps(
+            _roundness_signature(roundness_values),
+            separators=(",", ":"),
+        )
+        pointer = controller.as_pointer()
+        cache = _PATH_DRAW_CACHE.get(pointer)
+
+        if (
+            cache is not None
+            and cache.get("control_signature") == path_signature
+            and cache.get("roundness_signature") == roundness_signature
+        ):
+            return _refresh_controller_draw_markers(controller, control_points)
+
+        paths_local = _sample_controller_paths_for_draw(
+            controller,
+            control_points,
+            roundness_values,
+        )
+        if paths_local is None:
+            return False
+
+        _update_controller_draw_cache(
+            controller,
+            paths_local,
+            control_points,
+        )
+        cache = _PATH_DRAW_CACHE.get(pointer)
+        if cache is not None:
+            cache["control_signature"] = path_signature
+            cache["roundness_signature"] = roundness_signature
+        return True
+
+    except (
+        ReferenceError,
+        RuntimeError,
+        ValueError,
+        IndexError,
+        TypeError,
+        AttributeError,
+    ) as exc:
+        _diag_once(
+            "frame_draw_path_refresh",
+            f"Не удалось обновить путь в draw callback: {type(exc).__name__}: {exc}",
+        )
+        return False
+
+
+def _draw_live_mio3_paths():
+    """Refresh path samples on every viewport redraw, then draw the cached GPU batches."""
+    active_keys = set()
+    try:
+        for controller in tuple(_controllers()):
+            try:
+                if (
+                    not controller.get(CONTROLLER_TAG, False)
+                    or not controller.mio3s_live_link
+                    or not controller.visible_get()
+                ):
+                    continue
+                pointer = controller.as_pointer()
+                active_keys.add(pointer)
+                if controller.mode == 'EDIT':
+                    _capture_active_controller_point(controller)
+                    _refresh_controller_paths_for_draw(controller)
+            except (ReferenceError, RuntimeError, ValueError, TypeError, AttributeError):
+                continue
+        _prune_controller_draw_cache(active_keys)
+    except (ReferenceError, RuntimeError, ValueError, TypeError, AttributeError):
+        pass
+
+    # The original callback performs only GPU drawing from the current cache.
+    _PREVIOUS_PATH_DRAW_CALLBACK()
+
+
+def _nearest_controller_point(context, event, points):
+    """Find the nearest anchor under the mouse, using the current 3D View projection."""
+    region = getattr(context, "region", None)
+    region_3d = getattr(context, "region_data", None)
+    if region is None or region_3d is None or region.type != 'WINDOW':
+        return None
+    try:
+        from bpy_extras import view3d_utils
+        mouse = Vector((
+            float(event.mouse_region_x),
+            float(event.mouse_region_y),
+        ))
+        ui_scale = float(getattr(context.preferences.system, "ui_scale", 1.0))
+        pick_radius = max(12.0, 14.0 * ui_scale)
+        controller = context.active_object
+        nearest_index = None
+        nearest_distance = pick_radius
+
+        for index, point in enumerate(points):
+            world_position = controller.matrix_world @ Vector(point.co)
+            screen_position = view3d_utils.location_3d_to_region_2d(
+                region,
+                region_3d,
+                world_position,
+            )
+            if screen_position is None:
+                continue
+            distance = (Vector(screen_position) - mouse).length
+            if distance <= nearest_distance:
+                nearest_distance = distance
+                nearest_index = index
+        return nearest_index
+    except (
+        ReferenceError,
+        RuntimeError,
+        ValueError,
+        TypeError,
+        AttributeError,
+    ):
+        return None
+
+
+def _select_independent_linked_chain(context, controller, point_index, deselect=False):
+    layout = _independent_control_layout(controller)
+    if layout is None:
+        return False
+    points, _counts, chain_for_point = layout
+    if point_index < 0 or point_index >= len(points):
+        return False
+    chain_index = chain_for_point[point_index]
+    for index, point in enumerate(points):
+        if chain_for_point[index] == chain_index:
+            _set_bezier_point_selected(point, not deselect)
+    pointer = controller.as_pointer()
+    if deselect:
+        _ACTIVE_CONTROL_POINT_BY_CONTROLLER.pop(pointer, None)
+    else:
+        _ACTIVE_CONTROL_POINT_BY_CONTROLLER[pointer] = point_index
+    _tag_all_view3d_redraw()
+    return True
+
+
+def _active_selected_controller_point(controller, points, chain_for_point=None):
+    pointer = controller.as_pointer()
+    active = _ACTIVE_CONTROL_POINT_BY_CONTROLLER.get(pointer)
+    active_chain = (
+        chain_for_point[active]
+        if chain_for_point is not None and active is not None
+        and 0 <= active < len(chain_for_point)
+        else None
+    )
+    selected_indices = [
+        index
+        for index, point in enumerate(points)
+        if _bezier_point_is_selected(point)
+        and (
+            active_chain is None
+            or chain_for_point[index] == active_chain
+        )
+    ]
+    if active is not None and active in selected_indices:
+        return active
+    if selected_indices:
+        active = selected_indices[-1]
+        _ACTIVE_CONTROL_POINT_BY_CONTROLLER[pointer] = active
+        return active
+    return None
+
+
+class CURVE_OT_mio3s_select_linked(Operator):
+    """Select all Mio3 Flex control points belonging to the active Edge Loop."""
+    bl_idname = "curve.mio3s_select_linked"
+    bl_label = "Mio3 Flex Select Linked"
+    bl_options = {'INTERNAL'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return bool(
+            obj is not None
+            and obj.type == 'CURVE'
+            and obj.mode == 'EDIT'
+            and obj.get(CONTROLLER_TAG, False)
+        )
+
+    def execute(self, context):
+        controller = context.active_object
+        layout = _independent_control_layout(controller)
+        if layout is None:
+            bpy.ops.curve.select_linked()
+            return {'FINISHED'}
+
+        points, _counts, chain_for_point = layout
+        active = _active_selected_controller_point(
+            controller,
+            points,
+            chain_for_point,
+        )
+        if active is None:
+            self.report({'WARNING'}, "Сначала выдели точку Mio3 Flex.")
+            return {'CANCELLED'}
+
+        if not _select_independent_linked_chain(
+            context,
+            controller,
+            active,
+            deselect=False,
+        ):
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+class CURVE_OT_mio3s_select_linked_pick(Operator):
+    """Select or deselect the Mio3 Flex Edge Loop nearest the mouse cursor."""
+    bl_idname = "curve.mio3s_select_linked_pick"
+    bl_label = "Mio3 Flex Select Linked Pick"
+    bl_options = {'INTERNAL'}
+
+    deselect: _MIO3S_BoolProperty(
+        name="Deselect",
+        description="Deselect the picked Mio3 Flex Edge Loop",
+        default=False,
+    )
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return bool(
+            obj is not None
+            and obj.type == 'CURVE'
+            and obj.mode == 'EDIT'
+            and obj.get(CONTROLLER_TAG, False)
+        )
+
+    def invoke(self, context, event):
+        controller = context.active_object
+        layout = _independent_control_layout(controller)
+        if layout is None:
+            bpy.ops.curve.select_linked_pick(deselect=self.deselect)
+            return {'FINISHED'}
+
+        points, _counts, _chain_for_point = layout
+        point_index = _nearest_controller_point(context, event, points)
+        if point_index is None:
+            return {'CANCELLED'}
+        if not _select_independent_linked_chain(
+            context,
+            controller,
+            point_index,
+            deselect=self.deselect,
+        ):
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+    def execute(self, context):
+        controller = context.active_object
+        layout = _independent_control_layout(controller)
+        if layout is None:
+            bpy.ops.curve.select_linked_pick(deselect=self.deselect)
+            return {'FINISHED'}
+        points, _counts, chain_for_point = layout
+        active = _active_selected_controller_point(
+            controller,
+            points,
+            chain_for_point,
+        )
+        if active is None:
+            self.report({'WARNING'}, "Наведи курсор на точку или сначала выдели её.")
+            return {'CANCELLED'}
+        if not _select_independent_linked_chain(
+            context,
+            controller,
+            active,
+            deselect=self.deselect,
+        ):
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+class CURVE_OT_mio3s_shortest_path_pick(Operator):
+    """Select the continuous control-point interval between two points on one Mio3 path."""
+    bl_idname = "curve.mio3s_shortest_path_pick"
+    bl_label = "Mio3 Flex Pick Shortest Path"
+    bl_options = {'INTERNAL'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return bool(
+            obj is not None
+            and obj.type == 'CURVE'
+            and obj.mode == 'EDIT'
+            and obj.get(CONTROLLER_TAG, False)
+        )
+
+    def invoke(self, context, event):
+        controller = context.active_object
+        layout = _independent_control_layout(controller)
+        if layout is None:
+            bpy.ops.curve.shortest_path_pick('INVOKE_DEFAULT')
+            return {'FINISHED'}
+
+        points, _counts, chain_for_point = layout
+        destination = _nearest_controller_point(context, event, points)
+        if destination is None:
+            return {'CANCELLED'}
+
+        pointer = controller.as_pointer()
+        chain_index = chain_for_point[destination]
+        same_chain_selected = [
+            index
+            for index, point in enumerate(points)
+            if chain_for_point[index] == chain_index
+            and _bezier_point_is_selected(point)
+        ]
+        if not same_chain_selected:
+            self.report({'WARNING'}, "Сначала выдели начальную точку этой Edge Loop.")
+            return {'CANCELLED'}
+
+        active = _ACTIVE_CONTROL_POINT_BY_CONTROLLER.get(pointer)
+        if active not in same_chain_selected:
+            # Blender's Curve API does not expose the active Bezier point index.
+            # The draw callback tracks the last newly-selected point. If an
+            # existing file has a multi-selection, use the closest selected
+            # point along this known open chain as a deterministic fallback.
+            active = min(
+                same_chain_selected,
+                key=lambda index: abs(index - destination),
+            )
+        start = min(active, destination)
+        end = max(active, destination)
+
+        for index in range(start, end + 1):
+            if chain_for_point[index] == chain_index:
+                _set_bezier_point_selected(points[index], True)
+
+        _ACTIVE_CONTROL_POINT_BY_CONTROLLER[pointer] = destination
+        _tag_all_view3d_redraw()
+        return {'FINISHED'}
+
+    def execute(self, context):
+        bpy.ops.curve.shortest_path_pick('INVOKE_DEFAULT')
+        return {'FINISHED'}
+
+
+def _register_mio3s_selection_keymaps():
+    """Mirror the user's current Curve key bindings into add-on keymaps."""
+    global _MIO3S_KEYMAP_REGISTERED
+    if _MIO3S_KEYMAP_REGISTERED:
+        return
+
+    wm = bpy.context.window_manager
+    if wm is None:
+        return
+    addon_keyconfig = wm.keyconfigs.addon
+    if addon_keyconfig is None:
+        return
+
+    active_keyconfig = wm.keyconfigs.active
+    if active_keyconfig is None:
+        active_keyconfig = wm.keyconfigs.user
+    if active_keyconfig is None:
+        active_keyconfig = wm.keyconfigs.default
+    if active_keyconfig is None:
+        return
+
+    operator_map = {
+        "curve.select_linked": "curve.mio3s_select_linked",
+        "curve.select_linked_pick": "curve.mio3s_select_linked_pick",
+        "curve.shortest_path_pick": "curve.mio3s_shortest_path_pick",
+    }
+    signatures = set()
+    created = 0
+
+    for source_map in active_keyconfig.keymaps:
+        if source_map.name != "Curve":
+            continue
+        addon_map = addon_keyconfig.keymaps.get(source_map.name)
+        if addon_map is None:
+            addon_map = addon_keyconfig.keymaps.new(
+                name=source_map.name,
+                space_type=source_map.space_type,
+                region_type=source_map.region_type,
+            )
+
+        for source_item in source_map.keymap_items:
+            replacement_id = operator_map.get(source_item.idname)
+            if replacement_id is None or not source_item.active:
+                continue
+
+            event_signature = (
+                replacement_id,
+                source_item.type,
+                source_item.value,
+                source_item.any,
+                source_item.shift,
+                source_item.ctrl,
+                source_item.alt,
+                source_item.oskey,
+                source_item.hyper,
+                source_item.key_modifier,
+                source_item.repeat,
+                getattr(source_item, "direction", 'ANY'),
+                getattr(source_item.properties, "deselect", None),
+            )
+            if event_signature in signatures:
+                continue
+            signatures.add(event_signature)
+
+            try:
+                new_item = addon_map.keymap_items.new(
+                    replacement_id,
+                    source_item.type,
+                    source_item.value,
+                    any=source_item.any,
+                    shift=source_item.shift,
+                    ctrl=source_item.ctrl,
+                    alt=source_item.alt,
+                    oskey=source_item.oskey,
+                    hyper=source_item.hyper,
+                    key_modifier=source_item.key_modifier,
+                    repeat=source_item.repeat,
+                    head=True,
+                )
+                if hasattr(new_item, "direction"):
+                    new_item.direction = source_item.direction
+
+                for property_name in ("deselect", "extend", "use_fill"):
+                    if hasattr(source_item.properties, property_name) and hasattr(new_item.properties, property_name):
+                        setattr(
+                            new_item.properties,
+                            property_name,
+                            getattr(source_item.properties, property_name),
+                        )
+
+                _MIO3S_ADDON_KEYMAP_ITEMS.append((addon_map, new_item))
+                created += 1
+            except (TypeError, RuntimeError, ValueError, AttributeError) as exc:
+                _diag_once(
+                    f"keymap_clone_{source_item.idname}",
+                    f"Не удалось переназначить {source_item.idname}: {type(exc).__name__}: {exc}",
+                )
+
+    _MIO3S_KEYMAP_REGISTERED = True
+    _diag(
+        f"Selection keymaps installed: {created} binding(s) mirrored from the active Curve keymap."
+    )
+
+
+def _unregister_mio3s_selection_keymaps():
+    global _MIO3S_KEYMAP_REGISTERED
+    for keymap, keymap_item in reversed(_MIO3S_ADDON_KEYMAP_ITEMS):
+        try:
+            keymap.keymap_items.remove(keymap_item)
+        except (ReferenceError, RuntimeError, ValueError):
+            pass
+    _MIO3S_ADDON_KEYMAP_ITEMS.clear()
+    _ACTIVE_CONTROL_POINT_BY_CONTROLLER.clear()
+    _MIO3S_KEYMAP_REGISTERED = False
+
+
+# Extend the registered class tuple only after all replacement operators exist.
+_MIO3S_SELECTION_CLASSES = (
+    CURVE_OT_mio3s_select_linked,
+    CURVE_OT_mio3s_select_linked_pick,
+    CURVE_OT_mio3s_shortest_path_pick,
+)
+_existing_class_names = {cls.__name__ for cls in CLASSES}
+CLASSES = CLASSES + tuple(
+    cls for cls in _MIO3S_SELECTION_CLASSES
+    if cls.__name__ not in _existing_class_names
+)
+
+
+def _depsgraph_live_sync(_scene, _depsgraph):
+    """Keep Mesh synchronization event-driven; path drawing itself reads anchors per frame."""
+    if not _ADDON_ENABLED or _SYNC_LOCK:
+        return
+
+    # Mio3 Flex may be enabled after this bridge. Discover its operator when
+    # dependency graph activity resumes instead of running a viewport timer.
+    if not _PATCHED_CLASSES:
+        try:
+            _scan_and_patch()
+        except Exception as exc:
+            _diag_once(
+                "late_mio3_hook_scan",
+                f"Не удалось найти оператор Mio3 Flex: {type(exc).__name__}: {exc}",
+            )
+
+    redraw_needed = False
+    for controller in _controllers():
+        try:
+            if (
+                not controller.get(CONTROLLER_TAG, False)
+                or not controller.mio3s_live_link
+                or controller.mode != 'EDIT'
+                or not controller.visible_get()
+            ):
+                continue
+            target = controller.mio3s_target
+            if target is None or target.type != 'MESH' or target.mode == 'EDIT':
+                continue
+
+            # Do not gate this by depsgraph.updates: edit-mode Curve control
+            # points are stored in Blender's edit data and may not always
+            # appear as the Curve ID expected by a filtered update list.
+            if _process_live_controller_update(controller):
+                redraw_needed = True
+        except (
+            ReferenceError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ):
+            continue
+
+    if redraw_needed:
+        _tag_all_view3d_redraw()
+
+
+def _restore_controller_state_after_undo():
+    """One-shot resync after Undo/Redo; keep the existing GPU image until replacement is ready."""
+    if not _ADDON_ENABLED:
+        return None
+
+    active_keys = set()
+    for controller in _controllers():
+        try:
+            if (
+                not controller.get(CONTROLLER_TAG, False)
+                or not controller.mio3s_live_link
+            ):
+                continue
+            pointer = controller.as_pointer()
+            active_keys.add(pointer)
+            target = controller.mio3s_target
+            if target is None or target.type != 'MESH' or target.mode == 'EDIT':
+                continue
+            _process_live_controller_update(controller, force=True)
+        except (
+            ReferenceError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ):
+            continue
+
+    _prune_controller_draw_cache(active_keys)
+    _tag_all_view3d_redraw()
+    return None
+
+
+def _schedule_controller_restore_after_undo(_unused=None):
+    """Never clear the live GPU cache on Undo; refresh it without a blank frame."""
+    _ACTIVE_CONTROL_POINT_BY_CONTROLLER.clear()
+    _tag_all_view3d_redraw()
+    try:
+        if _ADDON_ENABLED and not bpy.app.timers.is_registered(
+            _restore_controller_state_after_undo
+        ):
+            # One-shot deferred callback, not a recurring polling timer.
+            bpy.app.timers.register(
+                _restore_controller_state_after_undo,
+                first_interval=0.0,
+            )
+    except (ReferenceError, RuntimeError, ValueError):
+        pass
+
+
+@persistent
+def _undo_post_rebuild_controller_cache(_unused):
+    _schedule_controller_restore_after_undo()
+
+
+@persistent
+def _redo_post_rebuild_controller_cache(_unused):
+    _schedule_controller_restore_after_undo()
+
+
+def register_handlers():
+    """Register per-frame drawing, depsgraph Mesh sync, Undo/Redo and keymap overrides."""
+    global _ADDON_ENABLED, _TIMER_REGISTERED
+    _ADDON_ENABLED = True
+    _TIMER_REGISTERED = False
+
+    # Remove the old 0.3.11 0.25 s timer if this module was hot-reloaded in place.
+    try:
+        if bpy.app.timers.is_registered(_PREVIOUS_LIVE_UPDATE_TIMER):
+            bpy.app.timers.unregister(_PREVIOUS_LIVE_UPDATE_TIMER)
+    except (ReferenceError, RuntimeError, ValueError):
+        pass
+
+    try:
+        _register_path_draw_handler()
+    except Exception as exc:
+        _diag(f"Не удалось зарегистрировать GPU draw handler: {exc}")
+        traceback.print_exc()
+
+    try:
+        _scan_and_patch()
+    except Exception as exc:
+        _diag(f"Не удалось установить Mio3 Flex hook: {exc}")
+        traceback.print_exc()
+
+    handler_pairs = (
+        (bpy.app.handlers.depsgraph_update_post, _depsgraph_live_sync),
+        (bpy.app.handlers.undo_post, _undo_post_rebuild_controller_cache),
+        (bpy.app.handlers.redo_post, _redo_post_rebuild_controller_cache),
+        (bpy.app.handlers.load_post, _migrate_controllers_after_file_load),
+    )
+    for handler_list, callback in handler_pairs:
+        if callback not in handler_list:
+            handler_list.append(callback)
+
+    _register_mio3s_selection_keymaps()
+    _schedule_controller_migration()
+    _tag_all_view3d_redraw()
+    _diag(
+        "0.3.12 registered: frame-synchronous path drawing; no recurring viewport timer; "
+        "depsgraph Mesh sync; Undo/Redo cache retention; native Curve selection keymaps."
+    )
+
+
+def unregister_handlers():
+    """Remove event handlers, one-shot timers, add-on keymaps and the Mio3 hook."""
+    global _ADDON_ENABLED, _TIMER_REGISTERED
+    _ADDON_ENABLED = False
+    _TIMER_REGISTERED = False
+
+    handler_pairs = (
+        (bpy.app.handlers.depsgraph_update_post, _depsgraph_live_sync),
+        (bpy.app.handlers.undo_post, _undo_post_rebuild_controller_cache),
+        (bpy.app.handlers.redo_post, _redo_post_rebuild_controller_cache),
+        (bpy.app.handlers.load_post, _migrate_controllers_after_file_load),
+    )
+    for handler_list, callback in handler_pairs:
+        if callback in handler_list:
+            handler_list.remove(callback)
+
+    for timer in (
+        _restore_controller_state_after_undo,
+        _run_controller_migration_timer,
+        _PREVIOUS_LIVE_UPDATE_TIMER,
+    ):
+        try:
+            if bpy.app.timers.is_registered(timer):
+                bpy.app.timers.unregister(timer)
+        except (ReferenceError, RuntimeError, ValueError):
+            pass
+
+    _unregister_mio3s_selection_keymaps()
+    _unpatch_mio3_flex()
+    _unregister_path_draw_handler()

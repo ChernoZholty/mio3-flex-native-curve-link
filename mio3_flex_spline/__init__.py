@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Mio3 Flex - Native Curve Link",
     "author": "OpenAI",
-    "version": (0, 3, 11),
+    "version": (0, 3, 12),
     "blender": (5, 3, 0),
     "location": "View3D > Sidebar > Mio3",
     "description": "Independent Edge Loop Curve controls with event-driven live sync and Undo/Redo recovery",
@@ -89,9 +89,9 @@ _CLASSES = (MIO3S_PT_NativeCurveLink,)
 def register():
     addon_info = globals().get("bl_info")
     addon_version = (
-        addon_info.get("version", (0, 3, 10))
+        addon_info.get("version", (0, 3, 12))
         if isinstance(addon_info, dict)
-        else (0, 3, 10)
+        else (0, 3, 12)
     )
     print(
         "[Mio3 Flex Native Curve Link] DIAG: register() started; "
