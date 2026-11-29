@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Mio3 Flex - Native Curve Link",
     "author": "OpenAI",
-    "version": (0, 3, 9),
+    "version": (0, 3, 10),
     "blender": (5, 3, 0),
     "location": "View3D > Sidebar > Mio3",
     "description": "Use a native Blender Curve to edit confirmed Mio3 Flex Path Deform control points",
@@ -87,9 +87,15 @@ _CLASSES = (MIO3S_PT_NativeCurveLink,)
 
 
 def register():
+    addon_info = globals().get("bl_info")
+    addon_version = (
+        addon_info.get("version", (0, 3, 10))
+        if isinstance(addon_info, dict)
+        else (0, 3, 10)
+    )
     print(
         "[Mio3 Flex Native Curve Link] DIAG: register() started; "
-        f"Blender={bpy.app.version_string}, add-on={bl_info['version']}"
+        f"Blender={bpy.app.version_string}, add-on={addon_version}"
     )
     updater.register()
     print("[Mio3 Flex Native Curve Link] DIAG: updater registered")

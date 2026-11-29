@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import urllib.request
@@ -39,12 +40,26 @@ _STOP = threading.Event()
 
 
 def _local_version():
-    try:
-        from . import bl_info
+    package = sys.modules.get(__package__)
+    addon_info = getattr(package, "bl_info", None) if package is not None else None
+    if isinstance(addon_info, dict):
+        try:
+            return tuple(int(part) for part in addon_info.get("version", (0, 0, 0)))
+        except (TypeError, ValueError):
+            pass
 
-        return tuple(int(part) for part in bl_info.get("version", (0, 0, 0)))
-    except Exception:
-        return (0, 0, 0)
+    # Blender extension imports may not expose legacy bl_info metadata in
+    # every load path. The manifest is the authoritative local version.
+    try:
+        manifest_path = Path(__file__).resolve().with_name("blender_manifest.toml")
+        manifest_text = manifest_path.read_text(encoding="utf-8")
+        for line in manifest_text.splitlines():
+            key, separator, value = line.partition("=")
+            if separator and key.strip() == "version":
+                return _parse_version(value.strip().strip('"').strip("'"))
+    except (OSError, ValueError, TypeError):
+        pass
+    return (0, 3, 10)
 
 
 def _parse_version(value):
@@ -147,4 +162,4 @@ def _worker_check_and_download():
     except Exception as exc:
         result = {"status": "error", "message": str(exc)}
 
-    with _RESULT_LOCK:
+    _RESULT = result
