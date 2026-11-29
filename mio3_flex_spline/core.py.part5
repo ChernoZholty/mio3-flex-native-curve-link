@@ -1250,3 +1250,441 @@ class OBJECT_OT_mio3s_select_curve_controller(Operator):
 
 if 'OBJECT_OT_mio3s_select_curve_controller' not in [cls.__name__ for cls in CLASSES]:
     CLASSES = CLASSES + (OBJECT_OT_mio3s_select_curve_controller,)
+
+
+# --- 0.3.11: independent Edge Loop controllers + event-driven synchronization ---
+CONTROLLER_INDEPENDENT_CHAINS = "mio3_flex_native_independent_chains"
+CONTROLLER_CHAIN_POINT_COUNTS = "mio3_flex_native_chain_point_counts"
+_LEGACY_SYNC_CONTROLLER = _sync_controller
+_UNDO_REBUILD_ATTEMPTS = 0
+
+
+def _create_independent_chain_controller(context, target, records, clamp, segments):
+    """Create one Curve object containing independent point sets for all Edge Loops."""
+    global _DIAGNOSTIC_STAGE
+    if target is None or target.type != 'MESH' or not records:
+        raise ValueError("Для контроллера требуются Mesh и данные Edge Loop.")
+    counts = [len(record.get("control_points", ())) for record in records]
+    if any(count < 2 for count in counts):
+        raise ValueError("Каждая управляемая Edge Loop должна содержать минимум две точки.")
+    points_all = [Vector(point) for record in records for point in record["control_points"]]
+    total = len(points_all)
+    initial_roundness = max(0.0, min(1.0, float(clamp) / 2.0))
+    roundness_base = [initial_roundness] * total
+    curve_data = None
+    curve_obj = None
+    try:
+        _DIAGNOSTIC_STAGE = "create independent Edge Loop splines"
+        curve_data = bpy.data.curves.new(f"{target.name}_Mio3Flex_Controller", type='CURVE')
+        curve_data.dimensions = '3D'
+        curve_data.resolution_u = max(2, int(segments))
+        baselines = []
+        for record in records:
+            chain_points = [Vector(point) for point in record["control_points"]]
+            for coordinate, handles in zip(chain_points, _make_bezier_handle_positions(chain_points)):
+                left, right, _length = handles
+                spline = curve_data.splines.new('BEZIER')
+                spline.resolution_u = max(2, int(segments))
+                point = spline.bezier_points[0]
+                point.co = coordinate
+                point.handle_left_type = 'FREE'
+                point.handle_right_type = 'FREE'
+                point.handle_left = left
+                point.handle_right = right
+                point.radius = 1.0
+                baselines.append([
+                    max(1e-6, (point.handle_left - point.co).length),
+                    max(1e-6, (point.handle_right - point.co).length),
+                ])
+        if len(curve_data.splines) != total:
+            raise RuntimeError("Число контроллеров не совпало с числом точек.")
+        curve_obj = bpy.data.objects.new(f"{target.name}_Mio3Flex_Controller", curve_data)
+        _get_controller_collection(context).objects.link(curve_obj)
+        curve_obj.parent = target
+        curve_obj.matrix_parent_inverse = Matrix.Identity(4)
+        curve_obj.matrix_basis = Matrix.Identity(4)
+        curve_obj.show_in_front = True
+        curve_obj.display_type = 'WIRE'
+        curve_obj.hide_render = True
+        curve_obj.color = (0.12, 0.72, 1.0, 1.0)
+        group_id = _next_group_id(target)
+        curve_obj[CONTROLLER_TAG] = True
+        curve_obj["mio3_flex_native_spline_type"] = "BEZIER_POINT_GROUPS"
+        curve_obj[CONTROLLER_POINTS_ONLY] = True
+        curve_obj[CONTROLLER_ROUNDNESS_MAP_VERSION] = 2
+        curve_obj[CONTROLLER_INDEPENDENT_CHAINS] = True
+        curve_obj[CONTROLLER_CHAIN_POINT_COUNTS] = json.dumps(counts, separators=(",", ":"))
+        curve_obj[CONTROLLER_GROUP] = int(group_id)
+        curve_obj[CONTROLLER_OFFSETS] = "[]"
+        curve_obj[CONTROLLER_CLAMP] = float(clamp)
+        curve_obj[CONTROLLER_SEGMENTS] = int(segments)
+        curve_obj[CONTROLLER_HANDLE_BASELINES] = json.dumps(baselines, separators=(",", ":"))
+        curve_obj[CONTROLLER_ROUNDNESS_BASE] = json.dumps(roundness_base, separators=(",", ":"))
+        curve_obj[CONTROLLER_PATH_SIGNATURE] = json.dumps(_path_signature(points_all), separators=(",", ":"))
+        curve_obj[CONTROLLER_ROUNDNESS_SIGNATURE] = json.dumps(_roundness_signature(roundness_base), separators=(",", ":"))
+        curve_obj[CONTROLLER_TOPOLOGY_SIGNATURE] = json.dumps(_topology_signature(target.data))
+        curve_obj.mio3s_target = target
+        curve_obj.mio3s_live_link = True
+        _DIAGNOSTIC_STAGE = "assign per-chain Mesh mapping"
+        _set_active_object_mode(context, target, 'EDIT')
+        _assign_mesh_mapping(target, records, group_id)
+        _DIAGNOSTIC_STAGE = "activate Curve Edit Mode"
+        _set_active_object_mode(context, target, 'OBJECT')
+        _set_active_object_mode(context, curve_obj, 'EDIT')
+        _diag(f"УСПЕХ 0.3.11: один Curve-объект {curve_obj.name!r}; Edge Loops={len(records)}, points={total}, counts={counts}. Объединения нет.")
+        return curve_obj
+    except Exception as exc:
+        _diag(f"ОШИБКА независимого контроллера на этапе {_DIAGNOSTIC_STAGE!r}: {type(exc).__name__}: {exc}")
+        traceback.print_exc()
+        if curve_obj is not None and curve_obj.name in bpy.data.objects:
+            data_to_remove = curve_obj.data
+            bpy.data.objects.remove(curve_obj, do_unlink=True)
+            if data_to_remove is not None and data_to_remove.users == 0:
+                bpy.data.curves.remove(data_to_remove)
+        elif curve_data is not None and curve_data.users == 0:
+            bpy.data.curves.remove(curve_data)
+        raise
+
+
+def _create_controller(context, target, records, clamp, segments):
+    """0.3.11 factory: independent Edge Loops in one Curve object."""
+    return _create_independent_chain_controller(context, target, records, clamp, segments)
+
+
+def _sync_independent_chain_controller(controller, control_points, roundness_values, force=False):
+    """Drive every mapped Mesh chain from its own independent Bezier anchors."""
+    global _SYNC_LOCK
+    if _SYNC_LOCK or controller is None:
+        return False
+    try:
+        if controller.name not in bpy.data.objects:
+            return False
+    except ReferenceError:
+        return False
+    if not controller.get(CONTROLLER_TAG, False):
+        return False
+    if not force and not controller.mio3s_live_link:
+        return False
+    target = controller.mio3s_target
+    if target is None or target.type != 'MESH' or target.mode == 'EDIT':
+        return False
+    flex_module, _operator_class = _get_flex_module()
+    if flex_module is None or getattr(flex_module, "calc_spline_points", None) is None:
+        return False
+    if control_points is None or roundness_values is None:
+        data = _read_curve_control_data(controller)
+        if not data:
+            return False
+        control_points, roundness_values = data
+    if len(control_points) < 2:
+        return False
+    if len(roundness_values) != len(control_points):
+        roundness_values = [0.5] * len(control_points)
+    try:
+        chain_counts = [int(v) for v in json.loads(controller.get(CONTROLLER_CHAIN_POINT_COUNTS, "[]"))]
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False
+    if not chain_counts or any(n < 2 for n in chain_counts) or sum(chain_counts) != len(control_points):
+        _diag_once("independent_chain_mapping_invalid", "Число контрольных точек не совпадает с mapping независимых Edge Loop.")
+        return False
+    mesh = target.data
+    group_attr = mesh.attributes.get(GROUP_LAYER)
+    chain_attr = mesh.attributes.get(CHAIN_LAYER)
+    factor_attr = mesh.attributes.get(FACTOR_LAYER)
+    if group_attr is None or chain_attr is None or factor_attr is None:
+        return False
+    group_id = int(controller.get(CONTROLLER_GROUP, _INVALID_GROUP))
+    if group_id <= 0:
+        return False
+    segments = max(1, int(controller.get(CONTROLLER_SEGMENTS, 10)))
+    paths, draw_paths_local = [], []
+    target_inverse = target.matrix_world.inverted_safe()
+    cursor = 0
+    for point_count in chain_counts:
+        chain_points = control_points[cursor:cursor + point_count]
+        chain_roundness = roundness_values[cursor:cursor + point_count]
+        cursor += point_count
+        world_points = [target.matrix_world @ Vector(p) for p in chain_points]
+        sampled = _calc_spline_points_per_point_roundness(
+            [p.to_tuple() for p in world_points], segments, chain_roundness, False
+        )
+        cumulative = [0.0]
+        for a, b in zip(sampled[:-1], sampled[1:]):
+            cumulative.append(cumulative[-1] + (Vector(b) - Vector(a)).length)
+        paths.append((sampled, cumulative))
+        draw_paths_local.append([tuple(target_inverse @ Vector(p)) for p in sampled])
+    _update_controller_draw_cache(controller, draw_paths_local, control_points)
+    _SYNC_LOCK = True
+    try:
+        changed = False
+        count = min(len(mesh.vertices), len(group_attr.data), len(chain_attr.data), len(factor_attr.data))
+        for vertex_index in range(count):
+            if int(group_attr.data[vertex_index].value) != group_id:
+                continue
+            chain_index = int(chain_attr.data[vertex_index].value)
+            if chain_index < 0 or chain_index >= len(paths):
+                continue
+            sampled, cumulative = paths[chain_index]
+            if len(sampled) < 2:
+                continue
+            factor = float(factor_attr.data[vertex_index].value)
+            world_position = _sample_spline_by_factor(sampled, factor, cumulative)
+            mesh.vertices[vertex_index].co = target_inverse @ world_position
+            changed = True
+        if changed:
+            mesh.update()
+            target.update_tag(refresh={'DATA'})
+        controller[CONTROLLER_INDEPENDENT_CHAINS] = True
+        controller[CONTROLLER_PATH_SIGNATURE] = json.dumps(_path_signature(control_points), separators=(",", ":"))
+        controller[CONTROLLER_ROUNDNESS_SIGNATURE] = json.dumps(_roundness_signature(roundness_values), separators=(",", ":"))
+        controller[CONTROLLER_TOPOLOGY_SIGNATURE] = json.dumps(_topology_signature(mesh))
+        return changed
+    except (ReferenceError, RuntimeError, ValueError, IndexError, TypeError, AttributeError) as exc:
+        _diag(f"Independent chain sync failed for {controller.name!r}: {type(exc).__name__}: {exc}")
+        traceback.print_exc()
+        return False
+    finally:
+        _SYNC_LOCK = False
+
+
+def _sync_controller(controller, master_points=None, roundness_values=None, force=False):
+    """Dispatch independent controllers and keep pre-0.3.11 files compatible."""
+    try:
+        independent = bool(controller and controller.get(CONTROLLER_INDEPENDENT_CHAINS, False))
+    except (ReferenceError, RuntimeError):
+        return False
+    if not independent:
+        return _LEGACY_SYNC_CONTROLLER(controller, master_points, roundness_values, force)
+    return _sync_independent_chain_controller(controller, master_points, roundness_values, force)
+
+
+def _tag_all_view3d_redraw():
+    try:
+        for window in bpy.context.window_manager.windows:
+            for area in window.screen.areas:
+                if area.type == 'VIEW_3D':
+                    area.tag_redraw()
+    except (AttributeError, ReferenceError, RuntimeError):
+        pass
+
+
+def _process_live_controller_update(controller, force=False):
+    """Synchronize only when controller path, Roundness or topology changed."""
+    try:
+        if controller is None or not controller.get(CONTROLLER_TAG, False) or not controller.mio3s_live_link:
+            return False
+        target = controller.mio3s_target
+        if target is None or target.type != 'MESH' or target.mode == 'EDIT':
+            return False
+        if not force and (controller.mode != 'EDIT' or not controller.visible_get()):
+            return False
+        data = _read_curve_control_data(controller)
+        if not data:
+            return False
+        points, roundness = data
+        if len(points) < 2:
+            return False
+        path_sig = json.dumps(_path_signature(points), separators=(",", ":"))
+        round_sig = json.dumps(_roundness_signature(roundness), separators=(",", ":"))
+        topo_sig = json.dumps(_topology_signature(target.data))
+        missing = controller.as_pointer() not in _PATH_DRAW_CACHE
+        changed = (
+            force or missing
+            or path_sig != controller.get(CONTROLLER_PATH_SIGNATURE, "")
+            or round_sig != controller.get(CONTROLLER_ROUNDNESS_SIGNATURE, "")
+            or topo_sig != controller.get(CONTROLLER_TOPOLOGY_SIGNATURE, "")
+        )
+        if changed:
+            _sync_controller(controller, points, roundness, force=force)
+            return True
+        return _refresh_controller_draw_markers(controller, points)
+    except (ReferenceError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+        _diag_once("controller_live_update", f"Live update пропущен: {type(exc).__name__}: {exc}")
+        return False
+
+
+def _live_update_timer():
+    """Fallback polling only; geometry sync is driven by dependency graph events."""
+    global _TIMER_REGISTERED
+    if not _ADDON_ENABLED:
+        _TIMER_REGISTERED = False
+        return None
+    if not _PATCHED_CLASSES:
+        try:
+            _scan_and_patch()
+        except Exception as exc:
+            _diag(f"Проверка Mio3 hook завершилась ошибкой: {type(exc).__name__}: {exc}")
+            traceback.print_exc()
+    active_keys, redraw = set(), False
+    for controller in _controllers():
+        try:
+            if (
+                not controller.get(CONTROLLER_TAG, False)
+                or not controller.mio3s_live_link
+                or controller.mode != 'EDIT'
+                or not controller.visible_get()
+            ):
+                continue
+            target = controller.mio3s_target
+            if target is None or target.mode == 'EDIT':
+                continue
+            active_keys.add(controller.as_pointer())
+            if _process_live_controller_update(controller):
+                redraw = True
+        except (ReferenceError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+            _diag_once("live_timer_controller", f"Страховочный проход пропустил контроллер: {exc}")
+    _prune_controller_draw_cache(active_keys)
+    if redraw:
+        _tag_all_view3d_redraw()
+    return 0.25
+
+
+@persistent
+def _depsgraph_live_sync(_scene, depsgraph):
+    """Update edited controllers immediately from Blender dependency graph events."""
+    if not _ADDON_ENABLED or _SYNC_LOCK:
+        return
+    dirty = set()
+    try:
+        for update in depsgraph.updates:
+            if not (getattr(update, "is_updated_geometry", False) or getattr(update, "is_updated_transform", False)):
+                continue
+            updated_id = getattr(update, "id", None)
+            if updated_id is None:
+                continue
+            try:
+                dirty.add(updated_id.as_pointer())
+                original = getattr(updated_id, "original", None)
+                if original is not None:
+                    dirty.add(original.as_pointer())
+            except (ReferenceError, RuntimeError, AttributeError):
+                continue
+    except (ReferenceError, RuntimeError, TypeError):
+        return
+    if not dirty:
+        return
+    redraw = False
+    for controller in _controllers():
+        try:
+            if (
+                not controller.get(CONTROLLER_TAG, False)
+                or not controller.mio3s_live_link
+                or controller.mode != 'EDIT'
+                or not controller.visible_get()
+            ):
+                continue
+            target = controller.mio3s_target
+            if target is None or target.type != 'MESH' or target.mode == 'EDIT':
+                continue
+            watched = {
+                controller.as_pointer(), controller.data.as_pointer(),
+                target.as_pointer(), target.data.as_pointer()
+            }
+            if watched.isdisjoint(dirty):
+                continue
+            if _process_live_controller_update(controller):
+                redraw = True
+        except (ReferenceError, RuntimeError, ValueError, TypeError, AttributeError):
+            continue
+    if redraw:
+        _tag_all_view3d_redraw()
+
+
+def _restore_controller_state_after_undo():
+    """Rebuild path cache and live sync after Blender has restored datablocks."""
+    global _UNDO_REBUILD_ATTEMPTS
+    if not _ADDON_ENABLED:
+        _UNDO_REBUILD_ATTEMPTS = 0
+        return None
+    if _SYNC_LOCK:
+        return 0.05
+    retry = False
+    for controller in _controllers():
+        try:
+            if not controller.get(CONTROLLER_TAG, False) or not controller.mio3s_live_link:
+                continue
+            target = controller.mio3s_target
+            if target is None or target.type != 'MESH':
+                continue
+            if target.mode == 'EDIT':
+                retry = True
+                continue
+            _process_live_controller_update(controller, force=True)
+        except (ReferenceError, RuntimeError, ValueError, TypeError, AttributeError):
+            continue
+    _tag_all_view3d_redraw()
+    _UNDO_REBUILD_ATTEMPTS += 1
+    if retry and _UNDO_REBUILD_ATTEMPTS < 40:
+        return 0.05
+    _UNDO_REBUILD_ATTEMPTS = 0
+    return None
+
+
+def _schedule_controller_restore_after_undo(_unused=None):
+    """Clear GPU references and rebuild them after Blender's undo operation finishes."""
+    global _UNDO_REBUILD_ATTEMPTS
+    _PATH_DRAW_CACHE.clear()
+    _GPU_BATCH_CACHE.clear()
+    _UNDO_REBUILD_ATTEMPTS = 0
+    try:
+        if _ADDON_ENABLED and not bpy.app.timers.is_registered(_restore_controller_state_after_undo):
+            bpy.app.timers.register(_restore_controller_state_after_undo, first_interval=0.05)
+    except (ReferenceError, RuntimeError, ValueError):
+        pass
+
+
+@persistent
+def _undo_post_rebuild_controller_cache(_unused):
+    _schedule_controller_restore_after_undo()
+
+
+@persistent
+def _redo_post_rebuild_controller_cache(_unused):
+    _schedule_controller_restore_after_undo()
+
+
+def register_handlers():
+    """Register Mio3 hook, dependency graph sync and Undo/Redo cache recovery."""
+    global _ADDON_ENABLED
+    _ADDON_ENABLED = True
+    try:
+        _register_path_draw_handler()
+    except Exception as exc:
+        _diag(f"Не удалось зарегистрировать GPU draw handler: {exc}")
+        traceback.print_exc()
+    try:
+        _register_handlers_before_nurbs_path()
+    except Exception as exc:
+        _diag(f"Не удалось зарегистрировать базовый Mio3 hook: {exc}")
+        traceback.print_exc()
+    pairs = (
+        (bpy.app.handlers.depsgraph_update_post, _depsgraph_live_sync),
+        (bpy.app.handlers.undo_post, _undo_post_rebuild_controller_cache),
+        (bpy.app.handlers.redo_post, _redo_post_rebuild_controller_cache),
+        (bpy.app.handlers.load_post, _migrate_controllers_after_file_load),
+    )
+    for handlers, callback in pairs:
+        if callback not in handlers:
+            handlers.append(callback)
+    _schedule_controller_migration()
+    _diag("0.3.11 handlers registered: depsgraph sync and Undo/Redo recovery.")
+
+
+def unregister_handlers():
+    """Remove event handlers and timers without leaving stale callbacks behind."""
+    pairs = (
+        (bpy.app.handlers.depsgraph_update_post, _depsgraph_live_sync),
+        (bpy.app.handlers.undo_post, _undo_post_rebuild_controller_cache),
+        (bpy.app.handlers.redo_post, _redo_post_rebuild_controller_cache),
+        (bpy.app.handlers.load_post, _migrate_controllers_after_file_load),
+    )
+    for handlers, callback in pairs:
+        if callback in handlers:
+            handlers.remove(callback)
+    try:
+        if bpy.app.timers.is_registered(_restore_controller_state_after_undo):
+            bpy.app.timers.unregister(_restore_controller_state_after_undo)
+    except (ReferenceError, RuntimeError, ValueError):
+        pass
+    _unregister_handlers_before_nurbs_path()
+    _unregister_path_draw_handler()
