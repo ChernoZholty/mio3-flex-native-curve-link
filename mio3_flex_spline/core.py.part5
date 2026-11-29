@@ -3355,20 +3355,57 @@ _PREVIOUS_MIGRATE_EXISTING_CONTROLLERS_014 = _migrate_existing_controllers
 
 
 def _migrate_existing_controllers():
+    """Split prior combined Mio3 paths first; preserve new independent Bezier controllers."""
+    migrated_legacy = 0
+    split_combined = 0
+
     try:
-        migrated = _PREVIOUS_MIGRATE_EXISTING_CONTROLLERS_014()
+        controllers = tuple(_controllers())
     except Exception as exc:
-        _diag(f"Legacy migration failed safely: {type(exc).__name__}: {exc}")
+        _diag(f"Controller migration scan failed: {type(exc).__name__}: {exc}")
         traceback.print_exc()
-        migrated = 0
-    split = 0
-    for controller in tuple(_controllers()):
+        return 0
+
+    for controller in controllers:
         try:
-            if controller.mode != 'EDIT':
-                split += _split_combined_path_controller(controller)
-        except (ReferenceError, RuntimeError, ValueError, TypeError, AttributeError):
-            continue
-    return migrated + split
+            if controller.mode == 'EDIT':
+                continue
+
+            if controller.get(CONTROLLER_INDEPENDENT_CHAINS, False):
+                # New 0.3.14 path objects are already one-path Bezier Curve objects.
+                # Old 0.3.11-0.3.13 objects have multiple chain counts and must be split.
+                split_combined += _split_combined_path_controller(controller)
+                continue
+
+            # Only pre-0.3.11 legacy controllers use the NURBS migration.
+            # Running it on new one-point Bezier splines would destroy their data layout.
+            if _ensure_nurbs_path_controller(controller):
+                migrated_legacy += 1
+
+        except (
+            ReferenceError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ) as exc:
+            try:
+                name = controller.name
+            except Exception:
+                name = "<removed controller>"
+            _diag(
+                f"Migration skipped for {name!r}: "
+                f"{type(exc).__name__}: {exc}"
+            )
+            traceback.print_exc()
+
+    if migrated_legacy or split_combined:
+        _diag(
+            f"Миграция контроллеров: legacy={migrated_legacy}, "
+            f"старых объединённых Curve разделено={split_combined}. "
+            "Новые отдельные Bezier-контроллеры сохранены без преобразования."
+        )
+    return migrated_legacy + split_combined
 
 
 def _remove_stale_handler_callbacks(handler_list, names, keep=None):
