@@ -265,5 +265,4 @@ def _worker_check_and_download():
     except Exception as exc:
         result = {"status": "error", "message": str(exc)}
 
-    with _RESULT_LOCK:
-        _RESULT = result
+    _RESULT = result
