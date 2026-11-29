@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - fix/safe-addon-version-registration-0-3-10
       - fix/registration-safe-migration-035
       - feature/linked-visible-controllers-and-cached-overlay-0-3-8
       - fix/point-only-controllers-0-3-9
