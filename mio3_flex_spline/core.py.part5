@@ -922,7 +922,7 @@ def _get_controller_collection(context):
 
 
 def _retune_bezier_handles_to_mio3_curve(controller, master_points, roundness_values):
-    """Keep the one connected Bezier spline aligned with the actual Mio3 Hermite path.
+    """Align the connected Bezier handles with Mio3 tangents without moving anchors.
 
     This runs only after a real controller edit. The measured Roundness is
     committed as a new baseline, so the next timer tick sees no artificial
@@ -938,7 +938,8 @@ def _retune_bezier_handles_to_mio3_curve(controller, master_points, roundness_va
     if target is None:
         return False
     target_to_controller = controller.matrix_world.inverted_safe() @ target.matrix_world
-    coordinates = [target_to_controller @ Vector(point) for point in master_points]
+    vector_transform = target_to_controller.to_3x3()
+    coordinates = [Vector(point) for point in master_points]
     count = len(coordinates)
     new_baselines = []
 
@@ -969,16 +970,16 @@ def _retune_bezier_handles_to_mio3_curve(controller, master_points, roundness_va
                     direction.normalize()
                 tangent = direction * 3e-6
 
-        handle_offset = tangent / 3.0
-        left = coordinate - handle_offset
-        right = coordinate + handle_offset
+        local_offset = (vector_transform @ tangent) / 3.0
+        anchor = point.co.copy()
+        left = anchor - local_offset
+        right = anchor + local_offset
         point.handle_left_type = 'FREE'
         point.handle_right_type = 'FREE'
-        point.co = coordinate
         point.handle_left = left
         point.handle_right = right
         point.radius = 1.0
-        length = max(1e-6, handle_offset.length)
+        length = max(1e-6, local_offset.length)
         new_baselines.append([length, length])
 
     controller[CONTROLLER_HANDLE_BASELINES] = json.dumps(
@@ -992,17 +993,6 @@ def _retune_bezier_handles_to_mio3_curve(controller, master_points, roundness_va
     controller[CONTROLLER_LINKED_SPLINE_VERSION] = 3
     controller.data.update_tag()
     return True
-
-
-# The path and point markers are cached when Mesh synchronization runs.
-# The viewport draw callback only reuses GPU batches; it never resamples splines.
-_PATH_DRAW_HANDLER = None
-_PATH_DRAW_SHADER = None
-_POINT_DRAW_SHADER = None
-_PATH_DRAW_CACHE = {}
-_GPU_BATCH_CACHE = {}
-_DRAW_CACHE_REVISION = 0
-
 
 def _controller_bezier_points(controller):
     if controller.type != 'CURVE':
