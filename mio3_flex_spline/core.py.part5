@@ -1697,6 +1697,7 @@ _PREVIOUS_LIVE_UPDATE_TIMER = _live_update_timer
 _PREVIOUS_PATH_DRAW_CALLBACK = _draw_live_mio3_paths
 _ACTIVE_CONTROL_POINT_BY_CONTROLLER = {}
 _MIO3S_ADDON_KEYMAP_ITEMS = []
+_MIO3S_SOURCE_KEYMAP_ITEMS = []
 _MIO3S_KEYMAP_REGISTERED = False
 
 
@@ -1946,47 +1947,62 @@ def _draw_live_mio3_paths():
     _PREVIOUS_PATH_DRAW_CALLBACK()
 
 
-def _nearest_controller_point(context, event, points):
-    """Find the nearest anchor under the mouse, using the current 3D View projection."""
+def _nearest_mio3_path_point(context, event, controller):
+    """Pick a controller index from the visible Mio3 Flex path under the mouse."""
     region = getattr(context, "region", None)
     region_3d = getattr(context, "region_data", None)
     if region is None or region_3d is None or region.type != 'WINDOW':
         return None
+    if controller is None or controller.type != 'CURVE':
+        return None
     try:
         from bpy_extras import view3d_utils
-        mouse = Vector((
-            float(event.mouse_region_x),
-            float(event.mouse_region_y),
-        ))
+        mouse = Vector((float(event.mouse_region_x), float(event.mouse_region_y)))
         ui_scale = float(getattr(context.preferences.system, "ui_scale", 1.0))
-        pick_radius = max(12.0, 14.0 * ui_scale)
-        controller = context.active_object
-        nearest_index = None
-        nearest_distance = pick_radius
-
-        for index, point in enumerate(points):
-            world_position = controller.matrix_world @ Vector(point.co)
-            screen_position = view3d_utils.location_3d_to_region_2d(
-                region,
-                region_3d,
-                world_position,
-            )
-            if screen_position is None:
+        pick_radius = max(16.0, 20.0 * ui_scale)
+        target = controller.mio3s_target
+        if target is None or target.type != 'MESH':
+            return None
+        layout = _independent_control_layout(controller)
+        if layout is None:
+            return None
+        _points, chain_counts, _chain_for_point = layout
+        cache = _PATH_DRAW_CACHE.get(controller.as_pointer())
+        if cache is None:
+            data = _read_curve_control_data(controller)
+            if data:
+                control_points, roundness_values = data
+                paths_local = _sample_controller_paths_for_draw(controller, control_points, roundness_values)
+                if paths_local is not None:
+                    _update_controller_draw_cache(controller, paths_local, control_points)
+                    cache = _PATH_DRAW_CACHE.get(controller.as_pointer())
+        if not cache:
+            return None
+        paths_local = cache.get("paths") or []
+        if len(paths_local) != len(chain_counts):
+            return None
+        nearest_distance = float("inf")
+        picked_index = None
+        cursor = 0
+        for path_local, count in zip(paths_local, chain_counts):
+            if len(path_local) < 2 or count < 2:
+                cursor += count
                 continue
-            distance = (Vector(screen_position) - mouse).length
-            if distance <= nearest_distance:
-                nearest_distance = distance
-                nearest_index = index
-        return nearest_index
-    except (
-        ReferenceError,
-        RuntimeError,
-        ValueError,
-        TypeError,
-        AttributeError,
-    ):
+            for sample_index, local_point in enumerate(path_local):
+                world_point = target.matrix_world @ Vector(local_point)
+                screen = view3d_utils.location_3d_to_region_2d(region, region_3d, world_point)
+                if screen is None:
+                    continue
+                distance = (Vector(screen) - mouse).length
+                if distance < nearest_distance:
+                    nearest_distance = distance
+                    sample_t = sample_index / max(1, len(path_local) - 1)
+                    local_index = int(round(sample_t * (count - 1)))
+                    picked_index = cursor + max(0, min(count - 1, local_index))
+            cursor += count
+        return picked_index if nearest_distance <= pick_radius else None
+    except (ReferenceError, RuntimeError, ValueError, TypeError, AttributeError, IndexError):
         return None
-
 
 def _select_independent_linked_chain(context, controller, point_index, deselect=False):
     layout = _independent_control_layout(controller)
@@ -2051,31 +2067,29 @@ class CURVE_OT_mio3s_select_linked(Operator):
             and obj.get(CONTROLLER_TAG, False)
         )
 
+    def invoke(self, context, event):
+        controller = context.active_object
+        if _independent_control_layout(controller) is not None:
+            point_index = _nearest_mio3_path_point(context, event, controller)
+            if point_index is not None:
+                return {'FINISHED'} if _select_independent_linked_chain(context, controller, point_index, deselect=False) else {'CANCELLED'}
+        return self.execute(context)
+
     def execute(self, context):
         controller = context.active_object
         layout = _independent_control_layout(controller)
         if layout is None:
             bpy.ops.curve.select_linked()
             return {'FINISHED'}
-
         points, _counts, chain_for_point = layout
-        active = _active_selected_controller_point(
-            controller,
-            points,
-            chain_for_point,
-        )
+        active = _active_selected_controller_point(controller, points, chain_for_point)
         if active is None:
-            self.report({'WARNING'}, "Сначала выдели точку Mio3 Flex.")
+            self.report({'WARNING'}, "Наведись на кривую Mio3 Flex или сначала выдели её контроллер.")
             return {'CANCELLED'}
-
-        if not _select_independent_linked_chain(
-            context,
-            controller,
-            active,
-            deselect=False,
-        ):
+        if not _select_independent_linked_chain(context, controller, active, deselect=False):
             return {'CANCELLED'}
         return {'FINISHED'}
+
 
 
 class CURVE_OT_mio3s_select_linked_pick(Operator):
@@ -2108,7 +2122,7 @@ class CURVE_OT_mio3s_select_linked_pick(Operator):
             return {'FINISHED'}
 
         points, _counts, _chain_for_point = layout
-        point_index = _nearest_controller_point(context, event, points)
+        point_index = _nearest_mio3_path_point(context, event, controller)
         if point_index is None:
             return {'CANCELLED'}
         if not _select_independent_linked_chain(
@@ -2169,7 +2183,7 @@ class CURVE_OT_mio3s_shortest_path_pick(Operator):
             return {'FINISHED'}
 
         points, _counts, chain_for_point = layout
-        destination = _nearest_controller_point(context, event, points)
+        destination = _nearest_mio3_path_point(context, event, controller)
         if destination is None:
             return {'CANCELLED'}
 
@@ -2212,26 +2226,16 @@ class CURVE_OT_mio3s_shortest_path_pick(Operator):
 
 
 def _register_mio3s_selection_keymaps():
-    """Mirror the user's current Curve key bindings into add-on keymaps."""
+    """Intercept the exact user bindings in the final user keymap."""
     global _MIO3S_KEYMAP_REGISTERED
     if _MIO3S_KEYMAP_REGISTERED:
         return
-
     wm = bpy.context.window_manager
-    if wm is None:
+    if wm is None or wm.keyconfigs is None:
         return
-    addon_keyconfig = wm.keyconfigs.addon
-    if addon_keyconfig is None:
+    source_keyconfig = wm.keyconfigs.user or wm.keyconfigs.active or wm.keyconfigs.default
+    if source_keyconfig is None:
         return
-
-    active_keyconfig = wm.keyconfigs.active
-    if active_keyconfig is None:
-        active_keyconfig = wm.keyconfigs.user
-    if active_keyconfig is None:
-        active_keyconfig = wm.keyconfigs.default
-    if active_keyconfig is None:
-        return
-
     operator_map = {
         "curve.select_linked": "curve.mio3s_select_linked",
         "curve.select_linked_pick": "curve.mio3s_select_linked_pick",
@@ -2239,84 +2243,37 @@ def _register_mio3s_selection_keymaps():
     }
     signatures = set()
     created = 0
-
-    for source_map in active_keyconfig.keymaps:
-        if source_map.name != "Curve":
-            continue
-        addon_map = addon_keyconfig.keymaps.get(source_map.name)
-        if addon_map is None:
-            addon_map = addon_keyconfig.keymaps.new(
-                name=source_map.name,
-                space_type=source_map.space_type,
-                region_type=source_map.region_type,
-            )
-
+    for source_map in source_keyconfig.keymaps:
         for source_item in source_map.keymap_items:
             replacement_id = operator_map.get(source_item.idname)
             if replacement_id is None or not source_item.active:
                 continue
-
-            event_signature = (
-                replacement_id,
-                source_item.type,
-                source_item.value,
-                source_item.any,
-                source_item.shift,
-                source_item.ctrl,
-                source_item.alt,
-                source_item.oskey,
-                source_item.hyper,
-                source_item.key_modifier,
-                source_item.repeat,
-                getattr(source_item, "direction", 'ANY'),
-                getattr(source_item.properties, "deselect", None),
-            )
-            if event_signature in signatures:
+            signature = (source_map.name, source_map.space_type, source_map.region_type, replacement_id, source_item.type, source_item.value, source_item.any, source_item.shift, source_item.ctrl, source_item.alt, source_item.oskey, source_item.hyper, source_item.key_modifier, source_item.repeat, getattr(source_item, "direction", 'ANY'), getattr(source_item.properties, "deselect", None))
+            if signature in signatures:
                 continue
-            signatures.add(event_signature)
-
+            signatures.add(signature)
             try:
-                new_item = addon_map.keymap_items.new(
-                    replacement_id,
-                    source_item.type,
-                    source_item.value,
-                    any=source_item.any,
-                    shift=source_item.shift,
-                    ctrl=source_item.ctrl,
-                    alt=source_item.alt,
-                    oskey=source_item.oskey,
-                    hyper=source_item.hyper,
-                    key_modifier=source_item.key_modifier,
-                    repeat=source_item.repeat,
-                    head=True,
-                )
+                new_item = source_map.keymap_items.new(replacement_id, source_item.type, source_item.value, any=source_item.any, shift=source_item.shift, ctrl=source_item.ctrl, alt=source_item.alt, oskey=source_item.oskey, hyper=source_item.hyper, key_modifier=source_item.key_modifier, repeat=source_item.repeat, head=True)
                 if hasattr(new_item, "direction"):
                     new_item.direction = source_item.direction
-
                 for property_name in ("deselect", "extend", "use_fill"):
                     if hasattr(source_item.properties, property_name) and hasattr(new_item.properties, property_name):
-                        setattr(
-                            new_item.properties,
-                            property_name,
-                            getattr(source_item.properties, property_name),
-                        )
-
-                _MIO3S_ADDON_KEYMAP_ITEMS.append((addon_map, new_item))
+                        setattr(new_item.properties, property_name, getattr(source_item.properties, property_name))
+                _MIO3S_SOURCE_KEYMAP_ITEMS.append((source_map, new_item))
                 created += 1
             except (TypeError, RuntimeError, ValueError, AttributeError) as exc:
-                _diag_once(
-                    f"keymap_clone_{source_item.idname}",
-                    f"Не удалось переназначить {source_item.idname}: {type(exc).__name__}: {exc}",
-                )
-
+                _diag_once(f"keymap_intercept_{source_item.idname}", f"Не удалось перехватить {source_item.idname}: {type(exc).__name__}: {exc}")
     _MIO3S_KEYMAP_REGISTERED = True
-    _diag(
-        f"Selection keymaps installed: {created} binding(s) mirrored from the active Curve keymap."
-    )
-
+    _diag(f"Selection keymaps installed: {created} binding(s) intercepted in the final user keymap.")
 
 def _unregister_mio3s_selection_keymaps():
     global _MIO3S_KEYMAP_REGISTERED
+    for keymap, keymap_item in reversed(_MIO3S_SOURCE_KEYMAP_ITEMS):
+        try:
+            keymap.keymap_items.remove(keymap_item)
+        except (ReferenceError, RuntimeError, ValueError):
+            pass
+    _MIO3S_SOURCE_KEYMAP_ITEMS.clear()
     for keymap, keymap_item in reversed(_MIO3S_ADDON_KEYMAP_ITEMS):
         try:
             keymap.keymap_items.remove(keymap_item)
