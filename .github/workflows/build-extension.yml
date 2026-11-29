@@ -119,6 +119,7 @@ jobs:
               "def _create_controller(context, target, records, clamp, segments)",
               "def _mapped_vertex_indices_014",
               "def _split_combined_path_controller",
+              "Only pre-0.3.11 legacy controllers use the NURBS migration.",
               "def _register_mio3s_selection_keymaps",
               "curve.mio3s_select_linked",
               "curve.mio3s_select_linked_pick",
