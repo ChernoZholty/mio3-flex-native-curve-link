@@ -44,13 +44,13 @@
       "path": "updater.py.part1",
       "target": "updater.py",
       "part": 1,
-      "sha256": "24a00bfeeca39b0f90f2b63e39af9b13e896f0f41b7cc9b1571d8621d84a2dd6"
+      "sha256": "7152ad663d9bbc6acb789b336951efeb18be3e05cd4e5384e3c8728c5f3e3d06"
     },
     {
       "path": "updater.py.part2",
       "target": "updater.py",
       "part": 2,
-      "sha256": "09c8db0b7dfd3666b9c98ce79747bb7d68a4cbbfad6c127af274c7475beb0b3a"
+      "sha256": "6869127491364530108f9c0e38a6b036046db676353aebece7f6ad3456f3eec9"
     },
     {
       "path": "updater.py.part3",
