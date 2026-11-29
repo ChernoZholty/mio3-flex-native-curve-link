@@ -1,70 +1,29 @@
 {
-  "version": "0.3.10",
-  "blender_version_min": "5.3.0",
+  "version": "0.4.0",
   "files": [
     {
       "path": "__init__.py",
-      "sha256": "59c534ed3dd3f960c36e4d277710d04bc870e5ad5fb81dd5ea0f9b399fe57f7a"
+      "sha256": "04879de42dcd7ae2d94259737c5e772c97ae01e36434a1fc5a1d03f917bb5f5d"
+    },
+    {
+      "path": "core.py",
+      "sha256": "b81127b4a84816221ceeca6b76ef1a5e87eb18f95135c80edee79ef7e33e42ae"
+    },
+    {
+      "path": "updater.py",
+      "sha256": "018a46787c5e72318f7f3b86428c2a36d90b72babe39a595f851375888937c17"
     },
     {
       "path": "blender_manifest.toml",
-      "sha256": "4cf454b08553b385cf894b0cda22518423d968fe2207aa0b9a32e443bdfebe2f"
-    },
-    {
-      "path": "core.py.part1",
-      "target": "core.py",
-      "part": 1,
-      "sha256": "b1ca5a02b15ea568502b25597097698bc5fae97c531034d8aad5ae3c075315cd"
-    },
-    {
-      "path": "core.py.part2",
-      "target": "core.py",
-      "part": 2,
-      "sha256": "3cd34e9f5d5ec96dee1532f0c70f38c46f95ed53c7b705178126451b7298e27d"
-    },
-    {
-      "path": "core.py.part3",
-      "target": "core.py",
-      "part": 3,
-      "sha256": "d3edd1de6e11a91313c060a42c62fc8dadfd7cd9bf95402850d818c02211f07a"
-    },
-    {
-      "path": "core.py.part4",
-      "target": "core.py",
-      "part": 4,
-      "sha256": "6102057ec2c02596e5c305761286aa550970555160c1c4d5e31f1714a277765d"
-    },
-    {
-      "path": "core.py.part5",
-      "target": "core.py",
-      "part": 5,
-      "sha256": "53a2b4750f6371cffed5130b130fabe90d08f3e98dc75b9fce5053f7546bda93"
-    },
-    {
-      "path": "updater.py.part1",
-      "target": "updater.py",
-      "part": 1,
-      "sha256": "cd73364cca1a038596fc8b8488a881077f3577f87e470c78019e95865a906205"
-    },
-    {
-      "path": "updater.py.part2",
-      "target": "updater.py",
-      "part": 2,
-      "sha256": "211aaa8bfbd826ffcc1a8238eab8195d4cf79566525e11f3f030fd292e4a0b2d"
-    },
-    {
-      "path": "updater.py.part3",
-      "target": "updater.py",
-      "part": 3,
-      "sha256": "854e2ca58dd1eb746009e72de920e99ddf38826cb79c5b2d5bba84d3989a24b5"
+      "sha256": "259c43151df0d1975fb807d1a5c88cfe9ed87b91fc6fb99c8e5f6f0201c38188"
     },
     {
       "path": "README_RU.md",
-      "sha256": "f51b4c71fcdb9853236e67799fc5f101f6f70e6629e54d886f4d024994f8c97c"
+      "sha256": "64ebaddf1f0b9a8a231f1038b6aec8fd1a3c98288d153aff3ca826e744ea4dc6"
     },
     {
       "path": "CHANGELOG_RU.md",
-      "sha256": "3a11b236e39c0f7ed208548794f2452b74946e13c26066691372a9dce4f18e48"
+      "sha256": "410c0b890d2fd39f649465d213908aa9f237880978bc4853f1e54848ac960de5"
     }
   ]
 }
