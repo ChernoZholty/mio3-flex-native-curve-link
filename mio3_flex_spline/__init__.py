@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Mio3 Flex - Curve Mesh Lab",
     "author": "ChernoZholty",
-    "version": (0, 4, 0),
+    "version": (0, 4, 1),
     "blender": (5, 3, 0),
     "location": "View3D > Sidebar > Mio3",
     "description": "Experimental mesh-first curve controllers for Mio3 Flex Path Deform",
@@ -59,7 +59,17 @@ class MIO3S_PT_CurveMeshLab(bpy.types.Panel):
         box = layout.box()
         box.label(text="Обновление аддона", icon='IMPORT')
         box.operator("mio3s.check_updates", text="Обновить", icon='FILE_REFRESH')
-        box.label(text=updater.get_status())
+        status_getter = getattr(updater, "get_status", None)
+        if callable(status_getter):
+            try:
+                status_text = str(status_getter())
+            except Exception as exc:
+                status_text = f"Статус обновлений недоступен: {exc}"
+        else:
+            status_text = str(
+                getattr(updater, "_STATUS", "Модуль обновления ещё не предоставляет статус")
+            )
+        box.label(text=status_text)
 
 
 _CLASSES = (MIO3S_PT_CurveMeshLab,)
