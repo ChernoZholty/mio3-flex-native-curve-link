@@ -67,7 +67,8 @@ class MIO3S_PT_NativeCurveLink(bpy.types.Panel):
         layout.separator()
         layout.label(text="G: перемещение контрольных точек и handles")
         layout.label(text="S: Roundness 0..1, где 0 — острый угол")
-        layout.label(text="Линия — сплайн Mio3 Flex; Bezier-линия между точками скрыта.")
+        layout.label(text="Все точки одной кривой: L выделяет весь сплайн.")
+        layout.label(text="Контрастные маркеры отображаются поверх линии Mio3 Flex.")
         layout.label(text="Live Link не перезаписывает координаты handles.")
         layout.separator()
         layout.operator(
