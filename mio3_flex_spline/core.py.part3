@@ -74,7 +74,15 @@ def _live_update_timer():
     # Mio3 Flex may be enabled after this bridge. Retry discovery until patched,
     # but do not repeatedly walk sys.modules once the original class is wrapped.
     if not _PATCHED_CLASSES:
-        _scan_and_patch()
+        try:
+            _scan_and_patch()
+        except Exception as exc:
+            print(
+                "[Mio3 Flex Native Curve Link] DIAG: periodic hook scan failed: "
+                f"{type(exc).__name__}: {exc}"
+            )
+            import traceback
+            traceback.print_exc()
     if _SYNC_LOCK:
         return 0.08
 
