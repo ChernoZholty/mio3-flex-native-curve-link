@@ -1,8 +1,8 @@
 schema_version = "1.0.0"
 id = "mio3_flex_spline"
-version = "0.3.6"
+version = "0.3.7"
 name = "Mio3 Flex - Native Curve Link"
-tagline = "Edit Mio3 Flex paths with a stable Bezier Curve controller"
+tagline = "Edit Mio3 Flex paths with point-only Bezier controls and a live path overlay"
 maintainer = "OpenAI"
 type = "add-on"
 tags = ["Mesh", "Modeling", "Curve"]

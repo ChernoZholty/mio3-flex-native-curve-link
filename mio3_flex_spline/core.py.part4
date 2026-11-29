@@ -219,8 +219,12 @@ def _migrate_existing_controllers():
 
 
 def _run_controller_migration_timer():
-    """Run migration after add-on registration, outside the register() call stack."""
+    """Run migration only when tagged controllers are in Object Mode."""
     try:
+        if any(controller.mode == 'EDIT' for controller in _controllers()):
+            # Changing Curve spline topology in Edit Mode is unsafe. Wait until
+            # the user leaves the old controller; keep the migration scheduled.
+            return 0.5
         _migrate_existing_controllers()
     except Exception as exc:
         # Defensive last-resort guard: migration is never allowed to unregister
@@ -258,8 +262,16 @@ _unregister_handlers_before_nurbs_path = unregister_handlers
 
 def register_handlers():
     print("[Mio3 Flex Native Curve Link] DIAG: register_handlers entered")
-    # Register the live updater and install the Mio3 Flex hook first. Legacy
-    # migration is optional and must never block either of those operations.
+    try:
+        _register_path_draw_handler()
+        print("[Mio3 Flex Native Curve Link] DIAG: Mio3 path draw handler registered")
+    except Exception as exc:
+        print(
+            "[Mio3 Flex Native Curve Link] DIAG: path draw handler registration failed: "
+            f"{type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
+
     try:
         _register_handlers_before_nurbs_path()
         print("[Mio3 Flex Native Curve Link] DIAG: base handlers registered")
@@ -291,7 +303,6 @@ def register_handlers():
 
     _schedule_controller_migration()
 
-
 def unregister_handlers():
     try:
         if bpy.app.timers.is_registered(_run_controller_migration_timer):
@@ -301,3 +312,5 @@ def unregister_handlers():
     if _migrate_controllers_after_file_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_migrate_controllers_after_file_load)
     _unregister_handlers_before_nurbs_path()
+    _unregister_path_draw_handler()
+

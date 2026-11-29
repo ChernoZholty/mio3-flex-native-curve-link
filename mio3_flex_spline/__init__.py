@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Mio3 Flex - Native Curve Link",
     "author": "OpenAI",
-    "version": (0, 3, 6),
+    "version": (0, 3, 7),
     "blender": (5, 3, 0),
     "location": "View3D > Sidebar > Mio3",
     "description": "Use a native Blender Curve to edit confirmed Mio3 Flex Path Deform control points",
@@ -61,7 +61,8 @@ class MIO3S_PT_NativeCurveLink(bpy.types.Panel):
         layout.operator("object.mio3s_remove_controller", icon='UNLINKED')
         layout.separator()
         layout.label(text="G: перемещение контрольных точек и handles")
-        layout.label(text="S: масштаб handles управляет Roundness")
+        layout.label(text="S: Roundness 0..1, где 0 — острый угол")
+        layout.label(text="Линия — сплайн Mio3 Flex; Bezier-линия между точками скрыта.")
         layout.label(text="Live Link не перезаписывает координаты handles.")
         layout.separator()
         layout.operator(

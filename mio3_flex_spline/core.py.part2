@@ -217,7 +217,7 @@ def _sync_controller(controller, master_points=None, roundness_values=None, forc
     if not master_points or len(master_points) < 2:
         return False
     if not roundness_values or len(roundness_values) != len(master_points):
-        roundness_values = [0.0] * len(master_points)
+        roundness_values = [0.5] * len(master_points)
 
     mesh = target.data
     group_attr = mesh.attributes.get(GROUP_LAYER)
