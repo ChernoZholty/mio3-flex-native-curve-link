@@ -1,0 +1,130 @@
+name: Build Blender extension
+
+on:
+  push:
+    branches:
+      - main
+      - fix/safe-addon-version-registration-0-3-10
+      - fix/registration-safe-migration-035
+      - feature/linked-visible-controllers-and-cached-overlay-0-3-8
+      - fix/point-only-controllers-0-3-9
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Assemble and validate extension
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ROOT="mio3_flex_spline"
+          OUT="dist/package"
+          mkdir -p "$OUT"
+
+          cat "$ROOT/core.py.part1" "$ROOT/core.py.part2" "$ROOT/core.py.part3" "$ROOT/core.py.part4" "$ROOT/core.py.part5" > "$OUT/core.py"
+          # Keep source-part boundaries block-complete before assembling updater.py.
+          cat "$ROOT/updater.py.part1" "$ROOT/updater.py.part2" "$ROOT/updater.py.part3" > "$OUT/updater.py"
+
+          cp "$ROOT/__init__.py" "$ROOT/blender_manifest.toml" "$ROOT/README_RU.md" "$ROOT/CHANGELOG_RU.md" "$OUT/"
+
+          python - <<'PY'
+          import ast
+          import hashlib
+          import json
+          from pathlib import Path
+          import re
+
+          root = Path("mio3_flex_spline")
+          out = Path("dist/package")
+
+          for name in ("__init__.py", "core.py", "updater.py"):
+              source = (out / name).read_text(encoding="utf-8")
+              ast.parse(source, filename=name)
+              print(f"Python syntax OK: {name} ({len(source.splitlines())} lines)")
+
+          manifest = (out / "blender_manifest.toml").read_text(encoding="utf-8")
+          if 'id = "mio3_flex_spline"' not in manifest or 'version = "0.3.10"' not in manifest:
+              raise SystemExit("Incorrect extension manifest identity/version")
+
+          addon = (out / "__init__.py").read_text(encoding="utf-8")
+          if '"version": (0, 3, 10)' not in addon:
+              raise SystemExit("Incorrect add-on version")
+          if 'globals().get("bl_info")' not in addon:
+              raise SystemExit("Registration does not guard missing bl_info")
+
+          updater = (out / "updater.py").read_text(encoding="utf-8")
+          if "manifest_path = Path(__file__).resolve().with_name" not in updater:
+              raise SystemExit("Updater local-version manifest fallback is missing")
+
+          update = json.loads(Path("update.json").read_text(encoding="utf-8"))
+          if update.get("version") != "0.3.10":
+              raise SystemExit("Incorrect updater manifest version")
+          for item in update["files"]:
+              data = (root / item["path"]).read_bytes()
+              actual = hashlib.sha256(data).hexdigest()
+              if actual != item["sha256"]:
+                  raise SystemExit(f"SHA-256 mismatch: {item['path']}: {actual} != {item['sha256']}")
+          print(f"SHA-256 manifest OK: {len(update['files'])} files")
+
+          core = (out / "core.py").read_text(encoding="utf-8")
+          required = (
+              "HOOK ВЫЗВАН",
+              "HOOK УСТАНОВЛЕН",
+              "Создание Bezier-контроллера",
+              "Не удалось создать Bezier Curve",
+              "def _run_controller_migration_timer",
+              "CONTROLLER_HANDLE_BASELINES",
+              "def _read_curve_control_data",
+              "object.mio3s_detach_curve_link",
+              "CONTROLLER_POINTS_ONLY",
+              "CONTROLLER_ROUNDNESS_MAP_VERSION",
+              "def _draw_live_mio3_paths",
+              "def _update_controller_draw_cache",
+              "CONTROLLER_LINKED_SPLINE_VERSION",
+              "POINT_UNIFORM_COLOR",
+              "def _get_controller_collection",
+              "def _controller_bezier_points",
+              "_PATH_DRAW_CACHE = {}",
+              "_GPU_BATCH_CACHE = {}",
+              "Each anchor is its own one-point Bezier spline",
+              "clamps = [2.0 *",
+          )
+          missing = [term for term in required if term not in core]
+          if missing:
+              raise SystemExit("Missing diagnostic features: " + ", ".join(missing))
+          print("Diagnostic instrumentation OK")
+          PY
+
+      - name: Build installable ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          (
+            cd dist/package
+            zip -9 -r ../mio3_flex_native_curve_link_0_3_10_blender_5_3_0.zip .
+          )
+
+      - name: Upload extension ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: mio3-flex-native-curve-link-0.3.10-blender-5.3.0
+          path: dist/mio3_flex_native_curve_link_0_3_10_blender_5_3_0.zip
+          if-no-files-found: error
+          retention-days: 14

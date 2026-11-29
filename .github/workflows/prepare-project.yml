@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   replace-bootstrap-tree:
+    if: github.event.head_commit.message == 'Prepare clean bootstrap workflow for Curve Mesh Lab 0.4.0'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -28,10 +29,11 @@ jobs:
           test -f /tmp/curve-mesh-project/mio3_flex_spline/__init__.py
           test -f /tmp/curve-mesh-project/mio3_flex_spline/updater.py
           test -f /tmp/curve-mesh-project/update.json
-          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          rm -f /tmp/curve-mesh-project/.github/workflows/build-extension.yml
+          find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github -exec rm -rf {} +
           cp -a /tmp/curve-mesh-project/. .
+          git add -A
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
           git commit -m "Replace repository with Mio3 Flex Curve Mesh Lab 0.4.0"
           git push origin "HEAD:experiment/curve-mesh-lab-0-4-0"
