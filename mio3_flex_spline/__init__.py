@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Mio3 Flex - Native Curve Link",
     "author": "OpenAI",
-    "version": (0, 3, 4),
+    "version": (0, 3, 5),
     "blender": (5, 3, 0),
     "location": "View3D > Sidebar > Mio3",
     "description": "Use a native Blender Curve to edit confirmed Mio3 Flex Path Deform control points",
