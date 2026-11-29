@@ -105,12 +105,12 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           (cd mio3_flex_spline && zip -9 -r ../dist/mio3_flex_curve_mesh_lab_0_4_1_blender_5_3_0.zip .)
-          unzip -t dist/mio3_flex_curve_mesh_lab_0_4_0_blender_5_3_0.zip
+          unzip -t dist/mio3_flex_curve_mesh_lab_0_4_1_blender_5_3_0.zip
 
       - name: Upload extension ZIP
         uses: actions/upload-artifact@v4
         with:
           name: mio3-flex-curve-mesh-lab-0.4.1-blender-5.3.0
-          path: dist/mio3_flex_curve_mesh_lab_0_4_0_blender_5_3_0.zip
+          path: dist/mio3_flex_curve_mesh_lab_0_4_1_blender_5_3_0.zip
           if-no-files-found: error
           retention-days: 14
