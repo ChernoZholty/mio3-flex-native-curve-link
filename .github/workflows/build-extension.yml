@@ -130,13 +130,13 @@ jobs:
           mkdir -p dist
           (
             cd dist/package
-            zip -9 -r ../mio3_flex_native_curve_link_0_3_10_blender_5_3_0.zip .
+            zip -9 -r ../mio3_flex_native_curve_link_0_3_11_blender_5_3_0.zip .
           )
 
       - name: Upload extension ZIP
         uses: actions/upload-artifact@v4
         with:
           name: mio3-flex-native-curve-link-0.3.11-blender-5.3.0
-          path: dist/mio3_flex_native_curve_link_0_3_10_blender_5_3_0.zip
+          path: dist/mio3_flex_native_curve_link_0_3_11_blender_5_3_0.zip
           if-no-files-found: error
           retention-days: 14
