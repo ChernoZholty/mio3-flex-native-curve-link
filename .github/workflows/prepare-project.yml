@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/curve-mesh-project
-          cat bootstrap/part-00.bin bootstrap/part-01.bin bootstrap/part-02.bin bootstrap/part-03.bin bootstrap/part-04.bin bootstrap/part-05.bin bootstrap/part-06.bin > /tmp/curve-mesh-project.zip
+          cat bootstrap/part-00.bin bootstrap/part-01a.bin bootstrap/part-01b.bin bootstrap/part-02a.bin bootstrap/part-02b.bin bootstrap/part-03.bin bootstrap/part-04.bin bootstrap/part-05.bin bootstrap/part-06.bin > /tmp/curve-mesh-project.zip
           unzip -t /tmp/curve-mesh-project.zip
           unzip -q /tmp/curve-mesh-project.zip -d /tmp/curve-mesh-project
           test -f /tmp/curve-mesh-project/mio3_flex_spline/__init__.py
