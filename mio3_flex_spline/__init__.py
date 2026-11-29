@@ -1,10 +1,10 @@
 bl_info = {
     "name": "Mio3 Flex - Native Curve Link",
     "author": "OpenAI",
-    "version": (0, 3, 10),
+    "version": (0, 3, 15),
     "blender": (5, 3, 0),
     "location": "View3D > Sidebar > Mio3",
-    "description": "Use a native Blender Curve to edit confirmed Mio3 Flex Path Deform control points",
+    "description": "Independent Edge Loop controls with scene-driven viewport drawing",
     "category": "Mesh",
 }
 
@@ -67,7 +67,7 @@ class MIO3S_PT_NativeCurveLink(bpy.types.Panel):
         layout.separator()
         layout.label(text="G: перемещение контрольных точек и handles")
         layout.label(text="S: Roundness 0..1, где 0 — острый угол")
-        layout.label(text="Все точки находятся в одном Curve-объекте.")
+        layout.label(text="Каждая отображаемая кривая Mio3 Flex имеет отдельный Curve-объект.")
         layout.label(text="Линия контроллера скрыта; видна только линия Mio3 Flex.")
         layout.label(text="Live Link не перезаписывает координаты handles.")
         layout.separator()
@@ -89,9 +89,9 @@ _CLASSES = (MIO3S_PT_NativeCurveLink,)
 def register():
     addon_info = globals().get("bl_info")
     addon_version = (
-        addon_info.get("version", (0, 3, 10))
+        addon_info.get("version", (0, 3, 14))
         if isinstance(addon_info, dict)
-        else (0, 3, 10)
+        else (0, 3, 14)
     )
     print(
         "[Mio3 Flex Native Curve Link] DIAG: register() started; "

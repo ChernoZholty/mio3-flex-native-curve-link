@@ -8,6 +8,7 @@ on:
       - fix/registration-safe-migration-035
       - feature/linked-visible-controllers-and-cached-overlay-0-3-8
       - fix/point-only-controllers-0-3-9
+      - feature/independent-edge-loop-controls-0-3-11
   pull_request:
     branches:
       - main
@@ -59,11 +60,11 @@ jobs:
               print(f"Python syntax OK: {name} ({len(source.splitlines())} lines)")
 
           manifest = (out / "blender_manifest.toml").read_text(encoding="utf-8")
-          if 'id = "mio3_flex_spline"' not in manifest or 'version = "0.3.10"' not in manifest:
+          if 'id = "mio3_flex_spline"' not in manifest or 'version = "0.3.15"' not in manifest:
               raise SystemExit("Incorrect extension manifest identity/version")
 
           addon = (out / "__init__.py").read_text(encoding="utf-8")
-          if '"version": (0, 3, 10)' not in addon:
+          if '"version": (0, 3, 15)' not in addon:
               raise SystemExit("Incorrect add-on version")
           if 'globals().get("bl_info")' not in addon:
               raise SystemExit("Registration does not guard missing bl_info")
@@ -73,13 +74,17 @@ jobs:
               raise SystemExit("Updater local-version manifest fallback is missing")
 
           update = json.loads(Path("update.json").read_text(encoding="utf-8"))
-          if update.get("version") != "0.3.10":
+          if update.get("version") != "0.3.15":
               raise SystemExit("Incorrect updater manifest version")
+          mismatches = []
           for item in update["files"]:
               data = (root / item["path"]).read_bytes()
               actual = hashlib.sha256(data).hexdigest()
               if actual != item["sha256"]:
-                  raise SystemExit(f"SHA-256 mismatch: {item['path']}: {actual} != {item['sha256']}")
+                  mismatches.append((item["path"], actual, item["sha256"]))
+                  print(f"SHA-256 mismatch: {item['path']}: {actual} != {item['sha256']}")
+          if mismatches:
+              raise SystemExit(f"SHA-256 manifest has {len(mismatches)} mismatch(es)")
           print(f"SHA-256 manifest OK: {len(update['files'])} files")
 
           core = (out / "core.py").read_text(encoding="utf-8")
@@ -104,10 +109,58 @@ jobs:
               "_GPU_BATCH_CACHE = {}",
               "Each anchor is its own one-point Bezier spline",
               "clamps = [2.0 *",
+              "CONTROLLER_INDEPENDENT_CHAINS",
+              "CONTROLLER_CHAIN_POINT_COUNTS",
+              "def _sync_independent_chain_controller",
+              "def _depsgraph_live_sync",
+              "def _schedule_controller_restore_after_undo",
+              "def _refresh_controller_paths_for_draw",
+              "def _nearest_mio3_path_controller",
+              "def _create_controller(context, target, records, clamp, segments)",
+              "def _mapped_vertex_indices_014",
+              "def _split_combined_path_controller",
+              "Only pre-0.3.11 legacy controllers use the NURBS migration.",
+              "def _register_mio3s_selection_keymaps",
+              "curve.mio3s_select_linked",
+              "curve.mio3s_select_linked_pick",
+              "curve.mio3s_shortest_path_pick",
           )
           missing = [term for term in required if term not in core]
           if missing:
               raise SystemExit("Missing diagnostic features: " + ", ".join(missing))
+          independent_start = core.index("def _create_independent_chain_controller")
+          independent_end = core.index("def _create_controller", independent_start)
+          independent_factory = core[independent_start:independent_end]
+          if "_make_master_and_offsets" in independent_factory:
+              raise SystemExit("New controller factory must not create a shared master curve")
+          print("Independent Edge Loop controller checks OK")
+          register_start = core.rfind("def register_handlers():")
+          register_end = core.find("def unregister_handlers():", register_start)
+          active_register = core[register_start:register_end]
+          if "_register_handlers_before_nurbs_path()" in active_register:
+              raise SystemExit("Legacy recurring live-update timer must not be registered")
+          if "bpy.app.timers.register(_live_update_timer" in active_register:
+              raise SystemExit("Recurring viewport timer registration is forbidden")
+          draw_start = core.rfind("def _draw_live_mio3_paths():")
+          draw_end = core.find("def _restore_controller_state_after_undo():", draw_start)
+          active_draw = core[draw_start:draw_end]
+          if "for controller in tuple(_curve_edit_controllers(bpy.context))" not in active_draw:
+              raise SystemExit("Viewport draw must enumerate only current Edit Mode Curve controllers")
+          if "_refresh_controller_paths_for_draw(controller)" not in active_draw:
+              raise SystemExit("Viewport draw must refresh the path from current scene data")
+          if "controller.mode != 'EDIT'" not in active_draw:
+              raise SystemExit("Viewport draw must remain restricted to Curve Edit Mode")
+          if "pointer not in _PATH_DRAW_CACHE" in active_draw:
+              raise SystemExit("Viewport draw must not wait for cache absence before reading live data")
+          if "_refresh_controller_paths_for_draw(controller) is None" not in active_draw:
+              raise SystemExit("Invalid current scene data must remove stale cached overlays")
+          if "_PREVIOUS_PATH_DRAW_CALLBACK()" in active_draw:
+              raise SystemExit("Viewport draw must not delegate to the stale previous callback")
+          if "(bpy.app.handlers.undo_post, _undo_post_rebuild_controller_cache)" in active_register:
+              raise SystemExit("Undo post handler must not participate in viewport drawing")
+          if "(bpy.app.handlers.redo_post, _redo_post_rebuild_controller_cache)" in active_register:
+              raise SystemExit("Redo post handler must not participate in viewport drawing")
+          print("Scene-driven viewport drawing and native selection checks OK")
           print("Diagnostic instrumentation OK")
           PY
 
@@ -118,13 +171,13 @@ jobs:
           mkdir -p dist
           (
             cd dist/package
-            zip -9 -r ../mio3_flex_native_curve_link_0_3_10_blender_5_3_0.zip .
+            zip -9 -r ../mio3_flex_native_curve_link_0_3_15_blender_5_3_0.zip .
           )
 
       - name: Upload extension ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: mio3-flex-native-curve-link-0.3.10-blender-5.3.0
-          path: dist/mio3_flex_native_curve_link_0_3_10_blender_5_3_0.zip
+          name: mio3-flex-native-curve-link-0.3.15-blender-5.3.0
+          path: dist/mio3_flex_native_curve_link_0_3_15_blender_5_3_0.zip
           if-no-files-found: error
           retention-days: 14
