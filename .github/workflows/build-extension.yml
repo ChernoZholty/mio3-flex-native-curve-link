@@ -150,6 +150,8 @@ jobs:
               raise SystemExit("Viewport draw must refresh the path from current scene data")
           if "controller.mode == 'EDIT'" in active_draw or "pointer not in _PATH_DRAW_CACHE" in active_draw:
               raise SystemExit("Viewport draw must not depend on Edit Mode or cache absence")
+          if "_refresh_controller_paths_for_draw(controller) is None" not in active_draw:
+              raise SystemExit("Invalid current scene data must remove stale cached overlays")
           if "_PREVIOUS_PATH_DRAW_CALLBACK()" in active_draw:
               raise SystemExit("Viewport draw must not delegate to the stale previous callback")
           if "(bpy.app.handlers.undo_post, _undo_post_rebuild_controller_cache)" in active_register:
