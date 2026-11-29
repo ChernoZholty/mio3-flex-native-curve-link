@@ -60,11 +60,11 @@ jobs:
               print(f"Python syntax OK: {name} ({len(source.splitlines())} lines)")
 
           manifest = (out / "blender_manifest.toml").read_text(encoding="utf-8")
-          if 'id = "mio3_flex_spline"' not in manifest or 'version = "0.3.12"' not in manifest:
+          if 'id = "mio3_flex_spline"' not in manifest or 'version = "0.3.14"' not in manifest:
               raise SystemExit("Incorrect extension manifest identity/version")
 
           addon = (out / "__init__.py").read_text(encoding="utf-8")
-          if '"version": (0, 3, 12)' not in addon:
+          if '"version": (0, 3, 14)' not in addon:
               raise SystemExit("Incorrect add-on version")
           if 'globals().get("bl_info")' not in addon:
               raise SystemExit("Registration does not guard missing bl_info")
@@ -74,13 +74,17 @@ jobs:
               raise SystemExit("Updater local-version manifest fallback is missing")
 
           update = json.loads(Path("update.json").read_text(encoding="utf-8"))
-          if update.get("version") != "0.3.12":
+          if update.get("version") != "0.3.14":
               raise SystemExit("Incorrect updater manifest version")
+          mismatches = []
           for item in update["files"]:
               data = (root / item["path"]).read_bytes()
               actual = hashlib.sha256(data).hexdigest()
               if actual != item["sha256"]:
-                  raise SystemExit(f"SHA-256 mismatch: {item['path']}: {actual} != {item['sha256']}")
+                  mismatches.append((item["path"], actual, item["sha256"]))
+                  print(f"SHA-256 mismatch: {item['path']}: {actual} != {item['sha256']}")
+          if mismatches:
+              raise SystemExit(f"SHA-256 manifest has {len(mismatches)} mismatch(es)")
           print(f"SHA-256 manifest OK: {len(update['files'])} files")
 
           core = (out / "core.py").read_text(encoding="utf-8")
@@ -111,7 +115,10 @@ jobs:
               "def _depsgraph_live_sync",
               "def _schedule_controller_restore_after_undo",
               "def _refresh_controller_paths_for_draw",
-              "def _nearest_controller_point",
+              "def _nearest_mio3_path_controller",
+              "def _create_controller(context, target, records, clamp, segments)",
+              "def _mapped_vertex_indices_014",
+              "def _split_combined_path_controller",
               "def _register_mio3s_selection_keymaps",
               "curve.mio3s_select_linked",
               "curve.mio3s_select_linked_pick",
@@ -135,8 +142,9 @@ jobs:
               raise SystemExit("Recurring viewport timer registration is forbidden")
           undo_start = core.rfind("def _schedule_controller_restore_after_undo")
           undo_end = core.find("@persistent", undo_start)
-          if "_PATH_DRAW_CACHE.clear()" in core[undo_start:undo_end] or "_GPU_BATCH_CACHE.clear()" in core[undo_start:undo_end]:
-              raise SystemExit("Undo handler must not clear the visible path cache")
+          undo_block = core[undo_start:undo_end]
+          if "first_interval=0.01" not in undo_block or "_restore_controller_state_after_undo" not in undo_block:
+              raise SystemExit("Undo handler must schedule one-shot cache rebuild")
           print("Frame drawing, native selection overrides and Undo cache checks OK")
           print("Diagnostic instrumentation OK")
           PY
@@ -148,13 +156,13 @@ jobs:
           mkdir -p dist
           (
             cd dist/package
-            zip -9 -r ../mio3_flex_native_curve_link_0_3_12_blender_5_3_0.zip .
+            zip -9 -r ../mio3_flex_native_curve_link_0_3_14_blender_5_3_0.zip .
           )
 
       - name: Upload extension ZIP
         uses: actions/upload-artifact@v4
         with:
           name: mio3-flex-native-curve-link-0.3.12-blender-5.3.0
-          path: dist/mio3_flex_native_curve_link_0_3_12_blender_5_3_0.zip
+          path: dist/mio3_flex_native_curve_link_0_3_14_blender_5_3_0.zip
           if-no-files-found: error
           retention-days: 14
