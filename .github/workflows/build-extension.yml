@@ -162,7 +162,7 @@ jobs:
       - name: Upload extension ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: mio3-flex-native-curve-link-0.3.12-blender-5.3.0
+          name: mio3-flex-native-curve-link-0.3.14-blender-5.3.0
           path: dist/mio3_flex_native_curve_link_0_3_14_blender_5_3_0.zip
           if-no-files-found: error
           retention-days: 14
