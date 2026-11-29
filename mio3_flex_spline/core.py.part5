@@ -269,7 +269,7 @@ def _unpatch_mio3_flex():
 
 
 def _scan_and_patch():
-    """Patch the concrete Path Deform operator so its actual confirmation is intercepted."""
+    """Patch the concrete Path Deform operator and report every discovery stage."""
     flex_module, operator_class = _find_flex_modal_class()
     if operator_class is None:
         return False
@@ -278,32 +278,79 @@ def _scan_and_patch():
 
     original_finish = operator_class.finish_deform
     had_own_finish = "finish_deform" in operator_class.__dict__
+    _diag(
+        f"Устанавливаю hook на {flex_module.__name__}.{operator_class.__name__}.finish_deform; "
+        f"собственный метод класса={had_own_finish}"
+    )
 
     def wrapped_finish(operator, context):
         target = getattr(context, "active_object", None)
+        _diag(
+            f"HOOK ВЫЗВАН: operator={type(operator).__module__}.{type(operator).__name__}, "
+            f"target={getattr(target, 'name', None)!r}, "
+            f"target_type={getattr(target, 'type', None)!r}, "
+            f"target_mode={getattr(target, 'mode', None)!r}"
+        )
         records = None
         capture_error = None
         clamp = 1.0
         segments = 10
+        enabled = False
         try:
             enabled = bool(getattr(context.window_manager, "mio3s_auto_create_controller", True))
+            _diag(f"Create Native Curve on Confirm={enabled}")
             if enabled and target is not None and target.type == 'MESH':
+                raw_splines = getattr(operator, "_spline_datas", None)
+                _diag(f"Path Deform _spline_datas: type={type(raw_splines).__name__}, count={len(raw_splines) if raw_splines is not None else 'None'}")
+                if raw_splines:
+                    for idx, item in enumerate(raw_splines):
+                        _diag(
+                            f"  spline[{idx}]: keys={list(item.keys()) if hasattr(item, 'keys') else type(item).__name__}, "
+                            f"control_points={len(item.get('control_points', [])) if hasattr(item, 'get') else 'n/a'}, "
+                            f"verts={len(item.get('vert_indices', [])) if hasattr(item, 'get') else 'n/a'}, "
+                            f"closed={item.get('is_closed', False) if hasattr(item, 'get') else 'n/a'}"
+                        )
                 records = _snapshot_path_data(operator, target)
+                _diag(
+                    f"Snapshot получен: chains={len(records)}, "
+                    f"control_points={[len(item.get('control_points', [])) for item in records]}"
+                )
+            elif not enabled:
+                _diag("Создание пропущено: выключен Create Native Curve on Confirm")
+            elif target is None or target.type != 'MESH':
+                _diag("Создание пропущено: active_object отсутствует или не является Mesh")
             clamp = float(operator.clamp)
             segments = int(operator._segments)
+            _diag(f"Параметры оператора: clamp={clamp}, segments={segments}")
         except Exception as exc:
             capture_error = exc
-            print(f"[Mio3 Flex Native Curve Link] Could not capture Path Deform data: {type(exc).__name__}: {exc}")
+            _diag(f"ОШИБКА снимка данных: {type(exc).__name__}: {exc}")
             traceback.print_exc()
 
-        result = original_finish(operator, context)
+        try:
+            _diag("Вызываю оригинальный finish_deform Mio3 Flex")
+            result = original_finish(operator, context)
+            _diag(f"Оригинальный finish_deform вернул: {result!r}")
+        except Exception as exc:
+            _diag(f"Оригинальный finish_deform выбросил исключение: {type(exc).__name__}: {exc}")
+            traceback.print_exc()
+            raise
+
         if records and target is not None and 'FINISHED' in result:
-            _queue_controller_creation(target, records, clamp, segments)
+            try:
+                _queue_controller_creation(target, records, clamp, segments)
+            except Exception as exc:
+                _diag(f"ОШИБКА постановки в очередь: {type(exc).__name__}: {exc}")
+                traceback.print_exc()
+        elif records and 'FINISHED' not in result:
+            _diag("Snapshot есть, но оригинальный оператор не вернул FINISHED — создание отменено")
         elif capture_error is not None:
             try:
                 operator.report({'WARNING'}, f"Native Path не создан: {capture_error}")
             except Exception:
                 pass
+        else:
+            _diag("Оператор завершился без snapshot; проверь строки выше")
         return result
 
     wrapped_finish.__name__ = "mio3_native_bridge_finish_deform"
@@ -312,5 +359,5 @@ def _scan_and_patch():
     operator_class._mio3_native_bridge_had_own_finish = had_own_finish
     operator_class._mio3_native_bridge_patched = True
     _PATCHED_CLASSES.append(operator_class)
-    print(f"[Mio3 Flex Native Curve Link] Hooked {flex_module.__name__}.MESH_OT_mio3_curve_edges.finish_deform")
+    _diag(f"HOOK УСТАНОВЛЕН: {flex_module.__name__}.{operator_class.__name__}.finish_deform")
     return True
