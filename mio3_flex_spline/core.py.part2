@@ -263,6 +263,10 @@ def _sync_controller(controller, master_points=None, roundness_values=None, forc
         for spline_points, _cumulative in chain_splines
     ]
     _update_controller_draw_cache(controller, draw_paths_local, master_points)
+    # Once a real edit is detected, canonicalize Bezier handle directions to
+    # Mio3's Hermite tangents and reset the handle baseline at the measured
+    # Roundness. This is a one-shot write per edit, not a per-frame rewrite.
+    _retune_bezier_handles_to_mio3_curve(controller, master_points, roundness_values)
 
     _SYNC_LOCK = True
     try:
