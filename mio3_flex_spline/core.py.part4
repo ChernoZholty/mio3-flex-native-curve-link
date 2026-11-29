@@ -165,20 +165,72 @@ def _ensure_nurbs_path_controller(controller):
 
 
 def _migrate_existing_controllers():
+    """Migrate legacy controllers without allowing a failed scan to break registration."""
+    try:
+        # Materialize the iterator separately: Blender can temporarily reject access
+        # to datablock collections while an extension or file is being initialized.
+        controllers = tuple(_controllers())
+    except Exception as exc:
+        print(
+            "[Mio3 Flex Native Curve Link] Legacy controller scan failed; "
+            f"the add-on remains enabled: {type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
+        return 0
+
     migrated = 0
-    for controller in list(_controllers()):
+    for controller in controllers:
         try:
             if _ensure_nurbs_path_controller(controller):
                 migrated += 1
-        except (ReferenceError, RuntimeError, TypeError, AttributeError) as exc:
-            print(f"[Mio3 Flex Native Curve Link] Controller migration failed for {controller.name}: {exc}")
+        except Exception as exc:
+            try:
+                controller_name = controller.name
+            except Exception:
+                controller_name = "<removed controller>"
+            print(
+                "[Mio3 Flex Native Curve Link] Controller migration failed for "
+                f"{controller_name}: {type(exc).__name__}: {exc}"
+            )
+            traceback.print_exc()
+
     if migrated:
         print(f"[Mio3 Flex Native Curve Link] Migrated {migrated} controller(s) to NURBS Path.")
+    return migrated
+
+
+def _run_controller_migration_timer():
+    """Run migration after add-on registration, outside the register() call stack."""
+    try:
+        _migrate_existing_controllers()
+    except Exception as exc:
+        # Defensive last-resort guard: migration is never allowed to unregister
+        # the add-on or prevent the Mio3 Flex operator hook from being installed.
+        print(
+            "[Mio3 Flex Native Curve Link] Unexpected migration error; "
+            f"the add-on remains enabled: {type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
+    return None
+
+
+def _schedule_controller_migration():
+    """Schedule an isolated migration pass on Blender's main thread."""
+    try:
+        if not bpy.app.timers.is_registered(_run_controller_migration_timer):
+            bpy.app.timers.register(_run_controller_migration_timer, first_interval=0.5)
+    except Exception as exc:
+        print(
+            "[Mio3 Flex Native Curve Link] Could not schedule legacy migration; "
+            f"the add-on remains enabled: {type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
 
 
 @persistent
 def _migrate_controllers_after_file_load(_unused):
-    _migrate_existing_controllers()
+    # A .blend may finish loading after the extension itself was registered.
+    _schedule_controller_migration()
 
 
 _register_handlers_before_nurbs_path = register_handlers
@@ -186,13 +238,20 @@ _unregister_handlers_before_nurbs_path = unregister_handlers
 
 
 def register_handlers():
-    _migrate_existing_controllers()
+    # Register the live updater and install the Mio3 Flex hook first. Legacy
+    # migration is optional and must never block either of those operations.
+    _register_handlers_before_nurbs_path()
     if _migrate_controllers_after_file_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_migrate_controllers_after_file_load)
-    _register_handlers_before_nurbs_path()
+    _schedule_controller_migration()
 
 
 def unregister_handlers():
+    try:
+        if bpy.app.timers.is_registered(_run_controller_migration_timer):
+            bpy.app.timers.unregister(_run_controller_migration_timer)
+    except (ValueError, RuntimeError):
+        pass
     if _migrate_controllers_after_file_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_migrate_controllers_after_file_load)
     _unregister_handlers_before_nurbs_path()
