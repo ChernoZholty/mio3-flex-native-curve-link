@@ -1,0 +1,249 @@
+# --- 0.3.4 reliability patch: concrete operator hook and deferred creation ---
+import traceback
+
+_PENDING_CONTROLLER_CREATIONS = []
+_PENDING_CREATION_TIMER = False
+_CONTROLLER_CREATE_ERRORS = []
+
+
+def _find_flex_modal_class():
+    """Find the concrete modal Path Deform operator, not only its abstract base."""
+    for module in tuple(sys.modules.values()):
+        if module is None:
+            continue
+        module_name = getattr(module, "__name__", "")
+        if not (module_name.endswith(".modules.curve_edges") or module_name.endswith(".curve_edges")):
+            continue
+        cls = getattr(module, "MESH_OT_mio3_curve_edges", None)
+        if isinstance(cls, type) and callable(getattr(cls, "finish_deform", None)):
+            return module, cls
+    # Fallback for Mio3 Flex builds that expose only the base class.
+    return _get_flex_module()
+
+
+def _set_active_object_mode(context, obj, mode):
+    """Set active object and mode using a real VIEW_3D override when available."""
+    if obj is None:
+        raise RuntimeError("Целевой объект Mesh больше не существует.")
+    window = context.window
+    if window is None:
+        raise RuntimeError("Нет активного окна Blender для переключения режима.")
+    screen = window.screen
+    area = next((a for a in screen.areas if a.type == 'VIEW_3D'), None)
+    region = next((r for r in area.regions if r.type == 'WINDOW'), None) if area else None
+
+    for selected in tuple(context.selected_objects):
+        if selected != obj:
+            selected.select_set(False)
+    obj.select_set(True)
+    context.view_layer.objects.active = obj
+
+    override = {
+        "window": window,
+        "screen": screen,
+        "active_object": obj,
+        "object": obj,
+        "selected_objects": [obj],
+        "selected_editable_objects": [obj],
+    }
+    if area is not None:
+        override["area"] = area
+    if region is not None:
+        override["region"] = region
+
+    with context.temp_override(**override):
+        if obj.mode != mode:
+            bpy.ops.object.mode_set(mode=mode)
+
+
+def _create_controller(context, target, records, clamp, segments):
+    """Create the true NURBS Path first; then add the mesh mapping and enter Curve Edit Mode.
+
+    If mapping creation fails, keep the visible controller and report the mapping
+    issue instead of silently losing the entire curve.
+    """
+    master_points, offsets = _make_master_and_offsets(records)
+    curve_data = None
+    curve_obj = None
+    try:
+        curve_data = bpy.data.curves.new(f"{target.name}_Mio3Flex_Controller", type='CURVE')
+        curve_data.dimensions = '3D'
+        curve_data.resolution_u = max(1, int(segments))
+        spline = curve_data.splines.new('NURBS')
+        spline.points.add(len(master_points) - 1)
+        spline.order_u = min(4, max(2, len(master_points)))
+        spline.use_endpoint_u = True
+        spline.use_cyclic_u = False
+        spline.resolution_u = max(1, int(segments))
+        # Built-in Path is an open NURBS spline with Endpoint enabled.
+        curve_data.use_path = True
+        curve_data.path_duration = 100
+
+        initial_roundness = max(0.0, min(1.0, float(clamp) - 1.0))
+        for point, coordinate in zip(spline.points, master_points):
+            point.co = (float(coordinate.x), float(coordinate.y), float(coordinate.z), 1.0)
+            point.radius = 1.0 + initial_roundness
+
+        curve_obj = bpy.data.objects.new(f"{target.name}_Mio3Flex_Controller", curve_data)
+        collection = target.users_collection[0] if target.users_collection else context.collection
+        collection.objects.link(curve_obj)
+        curve_obj.parent = target
+        curve_obj.matrix_parent_inverse = Matrix.Identity(4)
+        curve_obj.matrix_basis = Matrix.Identity(4)
+        curve_obj.show_in_front = True
+        curve_obj.display_type = 'WIRE'
+        curve_obj.hide_render = True
+        curve_obj.color = (0.12, 0.72, 1.0, 1.0)
+        curve_obj[CONTROLLER_TAG] = True
+        curve_obj["mio3_flex_native_spline_type"] = "NURBS_PATH"
+        curve_obj[CONTROLLER_CLAMP] = float(clamp)
+        curve_obj[CONTROLLER_SEGMENTS] = int(segments)
+        curve_obj[CONTROLLER_PATH_SIGNATURE] = json.dumps(_path_signature(master_points), separators=(",", ":"))
+        curve_obj[CONTROLLER_ROUNDNESS_SIGNATURE] = json.dumps(
+            _roundness_signature([initial_roundness] * len(master_points)), separators=(",", ":")
+        )
+        curve_obj[CONTROLLER_TOPOLOGY_SIGNATURE] = json.dumps(_topology_signature(target.data))
+        curve_obj[CONTROLLER_OFFSETS] = json.dumps(offsets, separators=(",", ":"))
+        curve_obj.mio3s_target = target
+        curve_obj.mio3s_live_link = True
+        for point in spline.points:
+            point.radius = 1.0 + initial_roundness
+
+        # Attribute assignment must happen while the Mesh is in Edit Mode.
+        try:
+            _set_active_object_mode(context, target, 'EDIT')
+            group_id = _next_group_id(target)
+            _assign_mesh_mapping(target, records, group_id)
+            curve_obj[CONTROLLER_GROUP] = int(group_id)
+        except Exception as mapping_error:
+            curve_obj["mio3_flex_native_mapping_error"] = str(mapping_error)[:500]
+            print("[Mio3 Flex Native Curve Link] Controller created, but Mesh mapping failed:")
+            traceback.print_exc()
+
+        # Exit Mesh Edit Mode and hand control to the real Blender Path Curve.
+        _set_active_object_mode(context, target, 'OBJECT')
+        target.select_set(False)
+        _set_active_object_mode(context, curve_obj, 'EDIT')
+        curve_obj.select_set(True)
+        context.view_layer.objects.active = curve_obj
+        return curve_obj
+    except Exception:
+        # Never leave half-created datablocks behind when curve construction itself fails.
+        if curve_obj is not None and curve_obj.name in bpy.data.objects:
+            curve_data_to_remove = curve_obj.data
+            bpy.data.objects.remove(curve_obj, do_unlink=True)
+            if curve_data_to_remove is not None and curve_data_to_remove.users == 0:
+                bpy.data.curves.remove(curve_data_to_remove)
+        elif curve_data is not None and curve_data.users == 0:
+            bpy.data.curves.remove(curve_data)
+        raise
+
+
+def _create_pending_controller_timer():
+    global _PENDING_CREATION_TIMER
+    _PENDING_CREATION_TIMER = False
+    if not _PENDING_CONTROLLER_CREATIONS:
+        return None
+
+    target_name, records, clamp, segments = _PENDING_CONTROLLER_CREATIONS.pop(0)
+    target = bpy.data.objects.get(target_name)
+    try:
+        if target is None:
+            raise RuntimeError(f"Mesh-объект {target_name!r} больше не найден.")
+        context = bpy.context
+        # The modal Path Deform has returned before this timer fires.
+        _set_active_object_mode(context, target, 'EDIT')
+        created = _create_controller(context, target, records, clamp, segments)
+        print(f"[Mio3 Flex Native Curve Link] Created NURBS Path: {created.name}")
+    except Exception as exc:
+        message = f"Не удалось создать NURBS Path: {type(exc).__name__}: {exc}"
+        _CONTROLLER_CREATE_ERRORS.append(message)
+        print("[Mio3 Flex Native Curve Link] " + message)
+        traceback.print_exc()
+        # Show a native Blender notification on the next redraw if possible.
+        try:
+            window = bpy.context.window
+            if window:
+                window.workspace.status_text_set(message)
+        except Exception:
+            pass
+
+    if _PENDING_CONTROLLER_CREATIONS:
+        _PENDING_CREATION_TIMER = True
+        return 0.05
+    return None
+
+
+def _queue_controller_creation(target, records, clamp, segments):
+    global _PENDING_CREATION_TIMER
+    _PENDING_CONTROLLER_CREATIONS.append((target.name, records, clamp, segments))
+    if not _PENDING_CREATION_TIMER:
+        _PENDING_CREATION_TIMER = True
+        bpy.app.timers.register(_create_pending_controller_timer, first_interval=0.10)
+
+
+def _unpatch_mio3_flex():
+    for cls in list(_PATCHED_CLASSES):
+        original = getattr(cls, "_mio3_native_bridge_original_finish", None)
+        had_own = bool(getattr(cls, "_mio3_native_bridge_had_own_finish", False))
+        if original is not None:
+            if had_own:
+                cls.finish_deform = original
+            elif "finish_deform" in getattr(cls, "__dict__", {}):
+                delattr(cls, "finish_deform")
+        for name in (
+            "_mio3_native_bridge_original_finish",
+            "_mio3_native_bridge_patched",
+            "_mio3_native_bridge_had_own_finish",
+        ):
+            if hasattr(cls, name):
+                delattr(cls, name)
+    _PATCHED_CLASSES.clear()
+
+
+def _scan_and_patch():
+    """Patch the concrete Path Deform operator so its actual confirmation is intercepted."""
+    flex_module, operator_class = _find_flex_modal_class()
+    if operator_class is None:
+        return False
+    if getattr(operator_class, "_mio3_native_bridge_patched", False):
+        return True
+
+    original_finish = operator_class.finish_deform
+    had_own_finish = "finish_deform" in operator_class.__dict__
+
+    def wrapped_finish(operator, context):
+        target = getattr(context, "active_object", None)
+        records = None
+        capture_error = None
+        clamp = 1.0
+        segments = 10
+        try:
+            enabled = bool(getattr(context.window_manager, "mio3s_auto_create_controller", True))
+            if enabled and target is not None and target.type == 'MESH':
+                records = _snapshot_path_data(operator, target)
+            clamp = float(operator.clamp)
+            segments = int(operator._segments)
+        except Exception as exc:
+            capture_error = exc
+            print(f"[Mio3 Flex Native Curve Link] Could not capture Path Deform data: {type(exc).__name__}: {exc}")
+            traceback.print_exc()
+
+        result = original_finish(operator, context)
+        if records and target is not None and 'FINISHED' in result:
+            _queue_controller_creation(target, records, clamp, segments)
+        elif capture_error is not None:
+            try:
+                operator.report({'WARNING'}, f"Native Path не создан: {capture_error}")
+            except Exception:
+                pass
+        return result
+
+    wrapped_finish.__name__ = "mio3_native_bridge_finish_deform"
+    operator_class.finish_deform = wrapped_finish
+    operator_class._mio3_native_bridge_original_finish = original_finish
+    operator_class._mio3_native_bridge_had_own_finish = had_own_finish
+    operator_class._mio3_native_bridge_patched = True
+    _PATCHED_CLASSES.append(operator_class)
+    print(f"[Mio3 Flex Native Curve Link] Hooked {flex_module.__name__}.MESH_OT_mio3_curve_edges.finish_deform")
+    return True

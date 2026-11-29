@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Mio3 Flex - Native Curve Link",
     "author": "OpenAI",
-    "version": (0, 3, 3),
+    "version": (0, 3, 4),
     "blender": (5, 3, 0),
     "location": "View3D > Sidebar > Mio3",
     "description": "Use a native Blender Curve to edit confirmed Mio3 Flex Path Deform control points",
@@ -32,7 +32,6 @@ class MIO3S_PT_NativeCurveLink(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         obj = context.active_object
-        updater.draw_update_ui(layout, context)
         if obj.type == 'MESH':
             layout.label(text="Path Deform сначала создаёт сплайн Mio3 Flex.")
             layout.prop(context.window_manager, "mio3s_auto_create_controller", text="Create Native Curve on Confirm")

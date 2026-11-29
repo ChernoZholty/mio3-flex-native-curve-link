@@ -1,14 +1,14 @@
 {
-  "version": "0.3.3",
+  "version": "0.3.4",
   "blender_version_min": "5.3.0",
   "files": [
     {
       "path": "__init__.py",
-      "sha256": "ed9f5afaaf362a3f0992d4b60fa5b47e1df76308ca346bff87aaa01c3cb1b4db"
+      "sha256": "7342263edac5c9355bc58df63810900042225d1bebd1aa8be4f88a3590e08f94"
     },
     {
       "path": "blender_manifest.toml",
-      "sha256": "d74b58ae3c06323e1665aa93efd71299174fd50db6f3c31fbb42c3517d944924"
+      "sha256": "780c164a5139ae286d1d11083b93f9b557c089ed80bab5a7fff1b4677bb5e029"
     },
     {
       "path": "core.py.part1",
@@ -35,6 +35,12 @@
       "sha256": "2aa986b8e557cba9d1882d8925d5f662aaf01b0730e6d1aa5825b99d8840a77c"
     },
     {
+      "path": "core.py.part5",
+      "target": "core.py",
+      "part": 5,
+      "sha256": "26a9b9dc3fd06a3a7b6f7e46ea1c984f8b0a6e823606e7ef16dffaa86e4cbf9f"
+    },
+    {
       "path": "updater.py.part1",
       "target": "updater.py",
       "part": 1,
@@ -47,12 +53,18 @@
       "sha256": "09c8db0b7dfd3666b9c98ce79747bb7d68a4cbbfad6c127af274c7475beb0b3a"
     },
     {
+      "path": "updater.py.part3",
+      "target": "updater.py",
+      "part": 3,
+      "sha256": "854e2ca58dd1eb746009e72de920e99ddf38826cb79c5b2d5bba84d3989a24b5"
+    },
+    {
       "path": "README_RU.md",
-      "sha256": "112ef0253ca0f3f37c96c4ecba4a64417807525b049df302d5719a89e868e2fd"
+      "sha256": "8bf33cce74ea57dbdc689bbff6f49fe16b7f4c1579bbe3e928f94987ef515fae"
     },
     {
       "path": "CHANGELOG_RU.md",
-      "sha256": "dd54710b42eaa5e8260debf3fbfc4ca01a9f740efbd1da60d3733d24050632c1"
+      "sha256": "fc5f3b3c49c1221f012306ff7fd86146c9acc7f76f2a33324daf709215e8b704"
     }
   ]
 }
