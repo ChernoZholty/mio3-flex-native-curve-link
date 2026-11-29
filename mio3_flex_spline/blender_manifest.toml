@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "mio3_flex_spline"
-version = "0.3.4"
+version = "0.3.5"
 name = "Mio3 Flex - Native Curve Link"
 tagline = "Edit Mio3 Flex paths with a native Blender Path Curve and per-point roundness"
 maintainer = "OpenAI"
