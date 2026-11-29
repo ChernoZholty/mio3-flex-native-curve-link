@@ -43,6 +43,11 @@ class MIO3S_PT_NativeCurveLink(bpy.types.Panel):
                 layout.separator()
                 layout.label(text=f"Связанные Curve: {len(linked)}")
                 layout.operator(
+                    "object.mio3s_select_curve_controller",
+                    text="Выбрать контроллеры в 3D View",
+                    icon='CURVE_DATA',
+                )
+                layout.operator(
                     "object.mio3s_detach_curve_link",
                     text="Удалить связь с Curve",
                     icon='UNLINKED',
