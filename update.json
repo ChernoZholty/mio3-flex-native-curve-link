@@ -4,7 +4,7 @@
   "files": [
     {
       "path": "__init__.py",
-      "sha256": "af6a43b0193385e607e2d92b5f14ed7089f9b01cb5be8084b5e66a6dfaa4038f"
+      "sha256": "b4d3faae43d7ae563cd6cd3382455fb5abb86aca89d1561a4e103096718b9434"
     },
     {
       "path": "blender_manifest.toml",
