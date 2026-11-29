@@ -1,5 +1,21 @@
-# --- 0.3.4 reliability patch: concrete operator hook and deferred creation ---
+# --- 0.3.5 reliability patch: concrete operator hook and deferred creation ---
 import traceback
+
+# --- 0.3.5 verbose diagnostics ---
+_DIAGNOSTIC_ONCE = set()
+_DIAGNOSTIC_STAGE = "idle"
+
+
+def _diag(message):
+    print(f"[Mio3 Flex Native Curve Link] DIAG: {message}")
+
+
+def _diag_once(key, message):
+    if key not in _DIAGNOSTIC_ONCE:
+        _DIAGNOSTIC_ONCE.add(key)
+        _diag(message)
+
+
 
 _PENDING_CONTROLLER_CREATIONS = []
 _PENDING_CREATION_TIMER = False
@@ -7,18 +23,41 @@ _CONTROLLER_CREATE_ERRORS = []
 
 
 def _find_flex_modal_class():
-    """Find the concrete modal Path Deform operator, not only its abstract base."""
+    """Find the concrete modal Path Deform operator and report discovery details."""
+    candidate_modules = []
     for module in tuple(sys.modules.values()):
         if module is None:
             continue
         module_name = getattr(module, "__name__", "")
+        if "curve_edges" in module_name.lower():
+            candidate_modules.append(module_name)
         if not (module_name.endswith(".modules.curve_edges") or module_name.endswith(".curve_edges")):
             continue
         cls = getattr(module, "MESH_OT_mio3_curve_edges", None)
         if isinstance(cls, type) and callable(getattr(cls, "finish_deform", None)):
+            _diag_once(
+                "concrete_operator_found",
+                f"Найден конкретный оператор {module_name}.MESH_OT_mio3_curve_edges; "
+                f"finish_deform={getattr(cls, 'finish_deform', None)!r}"
+            )
             return module, cls
-    # Fallback for Mio3 Flex builds that expose only the base class.
-    return _get_flex_module()
+
+    module, cls = _get_flex_module()
+    if cls is not None:
+        _diag_once(
+            "base_operator_found",
+            f"Конкретный оператор не найден; найден базовый класс "
+            f"{module.__name__}.{cls.__name__}. Будет установлен fallback-hook."
+        )
+        return module, cls
+
+    _diag_once(
+        "operator_not_found",
+        "Оператор Mio3 Flex пока не найден. Модули с именем curve_edges: "
+        + (", ".join(candidate_modules) if candidate_modules else "<нет>")
+        + ". Проверка будет повторяться."
+    )
+    return None, None
 
 
 def _set_active_object_mode(context, obj, mode):
@@ -57,16 +96,18 @@ def _set_active_object_mode(context, obj, mode):
 
 
 def _create_controller(context, target, records, clamp, segments):
-    """Create the true NURBS Path first; then add the mesh mapping and enter Curve Edit Mode.
-
-    If mapping creation fails, keep the visible controller and report the mapping
-    issue instead of silently losing the entire curve.
-    """
+    global _DIAGNOSTIC_STAGE
+    _DIAGNOSTIC_STAGE = "prepare master points"
+    _diag(f"Создание контроллера начато: target={target.name!r}, records={len(records)}, clamp={clamp}, segments={segments}")
     master_points, offsets = _make_master_and_offsets(records)
+    _diag(f"Master points сформированы: {len(master_points)}; chains={len(offsets)}")
     curve_data = None
     curve_obj = None
     try:
+        _DIAGNOSTIC_STAGE = "create curve datablock"
         curve_data = bpy.data.curves.new(f"{target.name}_Mio3Flex_Controller", type='CURVE')
+        _diag("Curve datablock создан")
+        _DIAGNOSTIC_STAGE = "configure NURBS spline"
         curve_data.dimensions = '3D'
         curve_data.resolution_u = max(1, int(segments))
         spline = curve_data.splines.new('NURBS')
@@ -75,18 +116,21 @@ def _create_controller(context, target, records, clamp, segments):
         spline.use_endpoint_u = True
         spline.use_cyclic_u = False
         spline.resolution_u = max(1, int(segments))
-        # Built-in Path is an open NURBS spline with Endpoint enabled.
         curve_data.use_path = True
         curve_data.path_duration = 100
+        _diag(f"NURBS spline создан: points={len(spline.points)}, order={spline.order_u}, endpoint={spline.use_endpoint_u}")
 
+        _DIAGNOSTIC_STAGE = "populate NURBS control points"
         initial_roundness = max(0.0, min(1.0, float(clamp) - 1.0))
         for point, coordinate in zip(spline.points, master_points):
             point.co = (float(coordinate.x), float(coordinate.y), float(coordinate.z), 1.0)
             point.radius = 1.0 + initial_roundness
 
+        _DIAGNOSTIC_STAGE = "create and link curve object"
         curve_obj = bpy.data.objects.new(f"{target.name}_Mio3Flex_Controller", curve_data)
         collection = target.users_collection[0] if target.users_collection else context.collection
         collection.objects.link(curve_obj)
+        _diag(f"Object linked: {curve_obj.name!r} in collection {collection.name!r}")
         curve_obj.parent = target
         curve_obj.matrix_parent_inverse = Matrix.Identity(4)
         curve_obj.matrix_basis = Matrix.Identity(4)
@@ -109,26 +153,32 @@ def _create_controller(context, target, records, clamp, segments):
         for point in spline.points:
             point.radius = 1.0 + initial_roundness
 
-        # Attribute assignment must happen while the Mesh is in Edit Mode.
+        _DIAGNOSTIC_STAGE = "assign mesh mapping"
         try:
+            _diag("Переключаю исходный Mesh в Edit Mode для назначения mapping")
             _set_active_object_mode(context, target, 'EDIT')
             group_id = _next_group_id(target)
             _assign_mesh_mapping(target, records, group_id)
             curve_obj[CONTROLLER_GROUP] = int(group_id)
+            _diag(f"Mesh mapping назначен: group_id={group_id}")
         except Exception as mapping_error:
             curve_obj["mio3_flex_native_mapping_error"] = str(mapping_error)[:500]
-            print("[Mio3 Flex Native Curve Link] Controller created, but Mesh mapping failed:")
+            _diag(f"Кривая создана, но Mesh mapping завершился ошибкой: {type(mapping_error).__name__}: {mapping_error}")
             traceback.print_exc()
 
-        # Exit Mesh Edit Mode and hand control to the real Blender Path Curve.
+        _DIAGNOSTIC_STAGE = "activate controller in Curve Edit Mode"
+        _diag("Переключаюсь в Object Mode и затем в Edit Mode контроллера")
         _set_active_object_mode(context, target, 'OBJECT')
         target.select_set(False)
         _set_active_object_mode(context, curve_obj, 'EDIT')
         curve_obj.select_set(True)
         context.view_layer.objects.active = curve_obj
+        _DIAGNOSTIC_STAGE = "completed"
+        _diag(f"УСПЕХ: NURBS Path создан: name={curve_obj.name!r}, splines={len(curve_data.splines)}, points={len(spline.points)}, mode={curve_obj.mode}")
         return curve_obj
-    except Exception:
-        # Never leave half-created datablocks behind when curve construction itself fails.
+    except Exception as exc:
+        _diag(f"ОШИБКА создания контроллера на этапе {_DIAGNOSTIC_STAGE!r}: {type(exc).__name__}: {exc}")
+        traceback.print_exc()
         if curve_obj is not None and curve_obj.name in bpy.data.objects:
             curve_data_to_remove = curve_obj.data
             bpy.data.objects.remove(curve_obj, do_unlink=True)
