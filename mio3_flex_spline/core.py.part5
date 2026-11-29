@@ -2848,6 +2848,7 @@ def _refresh_controller_paths_for_draw(controller):
             or controller.type != 'CURVE'
             or not controller.get(CONTROLLER_TAG, False)
             or not controller.mio3s_live_link
+            or controller.mode != 'EDIT'
             or not controller.visible_get()
         ):
             return None
@@ -2909,14 +2910,16 @@ def _draw_live_mio3_paths():
     global _PATH_DRAW_SHADER, _POINT_DRAW_SHADER
     active_keys = set()
     try:
-        # The scene is the source of truth. Re-read every visible linked path on
-        # every viewport redraw, regardless of Object/Edit Mode or cache state.
-        for controller in tuple(_controllers()):
+        # Only Curve controllers participating in the current multi-object
+        # Edit Mode are drawn. Their geometry still comes from current scene data,
+        # not from Undo/Redo callbacks or a stale cached snapshot.
+        for controller in tuple(_curve_edit_controllers(bpy.context)):
             try:
                 if (
                     controller.type != 'CURVE'
                     or not controller.get(CONTROLLER_TAG, False)
                     or not controller.mio3s_live_link
+                    or controller.mode != 'EDIT'
                     or not controller.visible_get()
                 ):
                     continue
