@@ -60,7 +60,7 @@ jobs:
               print(f"Python syntax OK: {name} ({len(source.splitlines())} lines)")
 
           manifest = (out / "blender_manifest.toml").read_text(encoding="utf-8")
-          if 'id = "mio3_flex_spline"' not in manifest or 'version = "0.3.14"' not in manifest:
+          if 'id = "mio3_flex_spline"' not in manifest or 'version = "0.3.15"' not in manifest:
               raise SystemExit("Incorrect extension manifest identity/version")
 
           addon = (out / "__init__.py").read_text(encoding="utf-8")
@@ -74,7 +74,7 @@ jobs:
               raise SystemExit("Updater local-version manifest fallback is missing")
 
           update = json.loads(Path("update.json").read_text(encoding="utf-8"))
-          if update.get("version") != "0.3.14":
+          if update.get("version") != "0.3.15":
               raise SystemExit("Incorrect updater manifest version")
           mismatches = []
           for item in update["files"]:
@@ -141,12 +141,22 @@ jobs:
               raise SystemExit("Legacy recurring live-update timer must not be registered")
           if "bpy.app.timers.register(_live_update_timer" in active_register:
               raise SystemExit("Recurring viewport timer registration is forbidden")
-          undo_start = core.rfind("def _schedule_controller_restore_after_undo")
-          undo_end = core.find("@persistent", undo_start)
-          undo_block = core[undo_start:undo_end]
-          if "first_interval=0.01" not in undo_block or "_restore_controller_state_after_undo" not in undo_block:
-              raise SystemExit("Undo handler must schedule one-shot cache rebuild")
-          print("Frame drawing, native selection overrides and Undo cache checks OK")
+          draw_start = core.rfind("def _draw_live_mio3_paths():")
+          draw_end = core.find("def _restore_controller_state_after_undo():", draw_start)
+          active_draw = core[draw_start:draw_end]
+          if "for controller in tuple(_controllers())" not in active_draw:
+              raise SystemExit("Viewport draw must enumerate the current scene controllers")
+          if "_refresh_controller_paths_for_draw(controller)" not in active_draw:
+              raise SystemExit("Viewport draw must refresh the path from current scene data")
+          if "controller.mode == 'EDIT'" in active_draw or "pointer not in _PATH_DRAW_CACHE" in active_draw:
+              raise SystemExit("Viewport draw must not depend on Edit Mode or cache absence")
+          if "_PREVIOUS_PATH_DRAW_CALLBACK()" in active_draw:
+              raise SystemExit("Viewport draw must not delegate to the stale previous callback")
+          if "(bpy.app.handlers.undo_post, _undo_post_rebuild_controller_cache)" in active_register:
+              raise SystemExit("Undo post handler must not participate in viewport drawing")
+          if "(bpy.app.handlers.redo_post, _redo_post_rebuild_controller_cache)" in active_register:
+              raise SystemExit("Redo post handler must not participate in viewport drawing")
+          print("Scene-driven viewport drawing and native selection checks OK")
           print("Diagnostic instrumentation OK")
           PY
 
@@ -163,7 +173,7 @@ jobs:
       - name: Upload extension ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: mio3-flex-native-curve-link-0.3.14-blender-5.3.0
+          name: mio3-flex-native-curve-link-0.3.15-blender-5.3.0
           path: dist/mio3_flex_native_curve_link_0_3_14_blender_5_3_0.zip
           if-no-files-found: error
           retention-days: 14
