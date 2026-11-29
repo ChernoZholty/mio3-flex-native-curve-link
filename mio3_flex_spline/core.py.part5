@@ -489,7 +489,7 @@ def _update_native_path_point_radii(controller, roundness_values):
 
 def _create_controller(context, target, records, clamp, segments):
     global _DIAGNOSTIC_STAGE
-    _DIAGNOSTIC_STAGE = "prepare isolated Bezier control points"
+    _DIAGNOSTIC_STAGE = "prepare linked Bezier spline"
     _diag(
         f"Создание Bezier-контроллера: target={target.name!r}, "
         f"chains={len(records)}, clamp={clamp}, segments={segments}"
@@ -499,26 +499,23 @@ def _create_controller(context, target, records, clamp, segments):
         raise ValueError("Для Bezier-контроллера требуется не менее двух управляющих точек.")
 
     handle_positions = _make_bezier_handle_positions(master_points)
-    # Mio3 Flex's original Clamp 1..2 maps to the new Roundness scale 0..1.
     initial_roundness = max(0.0, min(1.0, float(clamp) / 2.0))
     roundness_base = [initial_roundness] * len(master_points)
 
     curve_data = None
     curve_obj = None
     try:
-        _DIAGNOSTIC_STAGE = "create isolated Bezier Curve datablock"
+        _DIAGNOSTIC_STAGE = "create one connected Bezier spline"
         curve_data = bpy.data.curves.new(f"{target.name}_Mio3Flex_Controller", type='CURVE')
         curve_data.dimensions = '3D'
         curve_data.resolution_u = max(2, int(segments))
+        spline = curve_data.splines.new('BEZIER')
+        spline.bezier_points.add(len(master_points) - 1)
+        spline.resolution_u = max(2, int(segments))
 
-        # Each anchor is its own one-point Bezier spline. This keeps edit handles
-        # selectable while removing the misleading Bezier segment between anchors.
         baselines = []
-        for coordinate, handles in zip(master_points, handle_positions):
+        for point, coordinate, handles in zip(spline.bezier_points, master_points, handle_positions):
             left, right, _length = handles
-            spline = curve_data.splines.new('BEZIER')
-            spline.resolution_u = max(2, int(segments))
-            point = spline.bezier_points[0]
             point.co = coordinate
             point.handle_left_type = 'FREE'
             point.handle_right_type = 'FREE'
@@ -531,7 +528,7 @@ def _create_controller(context, target, records, clamp, segments):
             ])
 
         curve_obj = bpy.data.objects.new(f"{target.name}_Mio3Flex_Controller", curve_data)
-        collection = target.users_collection[0] if target.users_collection else context.collection
+        collection = _get_controller_collection(context)
         collection.objects.link(curve_obj)
         curve_obj.parent = target
         curve_obj.matrix_parent_inverse = Matrix.Identity(4)
@@ -539,13 +536,14 @@ def _create_controller(context, target, records, clamp, segments):
         curve_obj.show_in_front = True
         curve_obj.display_type = 'WIRE'
         curve_obj.hide_render = True
-        curve_obj.color = (0.12, 0.72, 1.0, 1.0)
+        curve_obj.color = (0.02, 0.78, 1.0, 1.0)
 
         group_id = _next_group_id(target)
         curve_obj[CONTROLLER_TAG] = True
         curve_obj["mio3_flex_native_spline_type"] = "BEZIER"
-        curve_obj[CONTROLLER_POINTS_ONLY] = True
+        curve_obj[CONTROLLER_POINTS_ONLY] = False
         curve_obj[CONTROLLER_ROUNDNESS_MAP_VERSION] = 2
+        curve_obj[CONTROLLER_LINKED_SPLINE_VERSION] = 3
         curve_obj[CONTROLLER_GROUP] = int(group_id)
         curve_obj[CONTROLLER_OFFSETS] = json.dumps(offsets, separators=(",", ":"))
         curve_obj[CONTROLLER_CLAMP] = float(clamp)
@@ -571,12 +569,16 @@ def _create_controller(context, target, records, clamp, segments):
             )
             traceback.print_exc()
 
-        _DIAGNOSTIC_STAGE = "activate Bezier controller"
+        _DIAGNOSTIC_STAGE = "activate linked Bezier controller"
         _set_active_object_mode(context, target, 'OBJECT')
+        for selected in tuple(context.selected_objects):
+            selected.select_set(False)
+        curve_obj.select_set(True)
+        context.view_layer.objects.active = curve_obj
         _set_active_object_mode(context, curve_obj, 'EDIT')
         _diag(
-            f"УСПЕХ: Bezier-контроллер создан: name={curve_obj.name!r}, "
-            f"isolated_points={len(master_points)}, mode={curve_obj.mode}"
+            f"УСПЕХ: единая Bezier Curve создана: name={curve_obj.name!r}, "
+            f"points={len(spline.bezier_points)}, collection={collection.name!r}, mode={curve_obj.mode}"
         )
         return curve_obj
     except Exception as exc:
