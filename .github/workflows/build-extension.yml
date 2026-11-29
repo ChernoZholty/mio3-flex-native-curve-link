@@ -60,11 +60,11 @@ jobs:
               print(f"Python syntax OK: {name} ({len(source.splitlines())} lines)")
 
           manifest = (out / "blender_manifest.toml").read_text(encoding="utf-8")
-          if 'id = "mio3_flex_spline"' not in manifest or 'version = "0.3.13"' not in manifest:
+          if 'id = "mio3_flex_spline"' not in manifest or 'version = "0.3.12"' not in manifest:
               raise SystemExit("Incorrect extension manifest identity/version")
 
           addon = (out / "__init__.py").read_text(encoding="utf-8")
-          if '"version": (0, 3, 13)' not in addon:
+          if '"version": (0, 3, 12)' not in addon:
               raise SystemExit("Incorrect add-on version")
           if 'globals().get("bl_info")' not in addon:
               raise SystemExit("Registration does not guard missing bl_info")
@@ -74,7 +74,7 @@ jobs:
               raise SystemExit("Updater local-version manifest fallback is missing")
 
           update = json.loads(Path("update.json").read_text(encoding="utf-8"))
-          if update.get("version") != "0.3.13":
+          if update.get("version") != "0.3.12":
               raise SystemExit("Incorrect updater manifest version")
           for item in update["files"]:
               data = (root / item["path"]).read_bytes()
@@ -111,7 +111,7 @@ jobs:
               "def _depsgraph_live_sync",
               "def _schedule_controller_restore_after_undo",
               "def _refresh_controller_paths_for_draw",
-              "def _nearest_mio3_path_point",
+              "def _nearest_controller_point",
               "def _register_mio3s_selection_keymaps",
               "curve.mio3s_select_linked",
               "curve.mio3s_select_linked_pick",
@@ -148,13 +148,13 @@ jobs:
           mkdir -p dist
           (
             cd dist/package
-            zip -9 -r ../mio3_flex_native_curve_link_0_3_13_blender_5_3_0.zip .
+            zip -9 -r ../mio3_flex_native_curve_link_0_3_12_blender_5_3_0.zip .
           )
 
       - name: Upload extension ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: mio3-flex-native-curve-link-0.3.13-blender-5.3.0
-          path: dist/mio3_flex_native_curve_link_0_3_13_blender_5_3_0.zip
+          name: mio3-flex-native-curve-link-0.3.12-blender-5.3.0
+          path: dist/mio3_flex_native_curve_link_0_3_12_blender_5_3_0.zip
           if-no-files-found: error
           retention-days: 14

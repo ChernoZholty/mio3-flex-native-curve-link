@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "mio3_flex_spline"
-version = "0.3.13"
+version = "0.3.12"
 name = "Mio3 Flex - Native Curve Link"
 tagline = "Frame-synchronous independent Edge Loop controls and native selection"
 maintainer = "OpenAI"
