@@ -190,27 +190,37 @@ def _create_controller(context, target, records, clamp, segments):
 
 
 def _create_pending_controller_timer():
-    global _PENDING_CREATION_TIMER
+    global _PENDING_CREATION_TIMER, _DIAGNOSTIC_STAGE
     _PENDING_CREATION_TIMER = False
     if not _PENDING_CONTROLLER_CREATIONS:
+        _diag("Таймер создания вызван, но очередь пуста")
         return None
 
     target_name, records, clamp, segments = _PENDING_CONTROLLER_CREATIONS.pop(0)
-    target = bpy.data.objects.get(target_name)
+    _diag(
+        f"Таймер создания запущен: target={target_name!r}, records={len(records)}, "
+        f"clamp={clamp}, segments={segments}, remaining_queue={len(_PENDING_CONTROLLER_CREATIONS)}"
+    )
+    _DIAGNOSTIC_STAGE = "resolve target Mesh"
     try:
+        target = bpy.data.objects.get(target_name)
         if target is None:
             raise RuntimeError(f"Mesh-объект {target_name!r} больше не найден.")
         context = bpy.context
-        # The modal Path Deform has returned before this timer fires.
+        _diag(
+            f"Контекст таймера: active={getattr(context.active_object, 'name', None)!r}, "
+            f"target_mode={target.mode}, window={'yes' if context.window else 'no'}"
+        )
+        _DIAGNOSTIC_STAGE = "prepare target Mesh Edit Mode"
         _set_active_object_mode(context, target, 'EDIT')
+        _diag(f"Исходный Mesh в режиме {target.mode}; вызываю _create_controller()")
         created = _create_controller(context, target, records, clamp, segments)
-        print(f"[Mio3 Flex Native Curve Link] Created NURBS Path: {created.name}")
+        _diag(f"УСПЕХ: Created NURBS Path: {created.name}")
     except Exception as exc:
-        message = f"Не удалось создать NURBS Path: {type(exc).__name__}: {exc}"
+        message = f"Не удалось создать NURBS Path на этапе {_DIAGNOSTIC_STAGE!r}: {type(exc).__name__}: {exc}"
         _CONTROLLER_CREATE_ERRORS.append(message)
-        print("[Mio3 Flex Native Curve Link] " + message)
+        _diag(message)
         traceback.print_exc()
-        # Show a native Blender notification on the next redraw if possible.
         try:
             window = bpy.context.window
             if window:
@@ -226,9 +236,16 @@ def _create_pending_controller_timer():
 
 def _queue_controller_creation(target, records, clamp, segments):
     global _PENDING_CREATION_TIMER
+    _diag(
+        f"Постановка создания в очередь: target={target.name!r}, "
+        f"records={len(records)}, control_points="
+        f"{[len(item.get('control_points', [])) for item in records]}, "
+        f"clamp={clamp}, segments={segments}"
+    )
     _PENDING_CONTROLLER_CREATIONS.append((target.name, records, clamp, segments))
     if not _PENDING_CREATION_TIMER:
         _PENDING_CREATION_TIMER = True
+        _diag("Регистрирую таймер создания NURBS Path (0.10 s)")
         bpy.app.timers.register(_create_pending_controller_timer, first_interval=0.10)
 
 
