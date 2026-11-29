@@ -180,6 +180,18 @@ def _create_controller(context, target, records, clamp, segments):
         _diag(f"ОШИБКА создания контроллера на этапе {_DIAGNOSTIC_STAGE!r}: {type(exc).__name__}: {exc}")
         traceback.print_exc()
         if curve_obj is not None and curve_obj.name in bpy.data.objects:
+            try:
+                if curve_obj.get(CONTROLLER_TAG, False) and curve_obj.data and curve_obj.data.splines:
+                    curve_obj.hide_set(False)
+                    curve_obj.hide_viewport = False
+                    _diag(
+                        f"Объект-контроллер {curve_obj.name!r} уже создан и сохранён. "
+                        "Не удалось только завершить активацию/переключение режима; "
+                        "оставляю кривую в сцене для ручного выбора."
+                    )
+                    return curve_obj
+            except Exception:
+                traceback.print_exc()
             curve_data_to_remove = curve_obj.data
             bpy.data.objects.remove(curve_obj, do_unlink=True)
             if curve_data_to_remove is not None and curve_data_to_remove.users == 0:
