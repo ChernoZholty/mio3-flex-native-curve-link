@@ -64,7 +64,7 @@ jobs:
               raise SystemExit("Incorrect extension manifest identity/version")
 
           addon = (out / "__init__.py").read_text(encoding="utf-8")
-          if '"version": (0, 3, 14)' not in addon:
+          if '"version": (0, 3, 15)' not in addon:
               raise SystemExit("Incorrect add-on version")
           if 'globals().get("bl_info")' not in addon:
               raise SystemExit("Registration does not guard missing bl_info")
@@ -144,12 +144,14 @@ jobs:
           draw_start = core.rfind("def _draw_live_mio3_paths():")
           draw_end = core.find("def _restore_controller_state_after_undo():", draw_start)
           active_draw = core[draw_start:draw_end]
-          if "for controller in tuple(_controllers())" not in active_draw:
-              raise SystemExit("Viewport draw must enumerate the current scene controllers")
+          if "for controller in tuple(_curve_edit_controllers(bpy.context))" not in active_draw:
+              raise SystemExit("Viewport draw must enumerate only current Edit Mode Curve controllers")
           if "_refresh_controller_paths_for_draw(controller)" not in active_draw:
               raise SystemExit("Viewport draw must refresh the path from current scene data")
-          if "controller.mode == 'EDIT'" in active_draw or "pointer not in _PATH_DRAW_CACHE" in active_draw:
-              raise SystemExit("Viewport draw must not depend on Edit Mode or cache absence")
+          if "controller.mode != 'EDIT'" not in active_draw:
+              raise SystemExit("Viewport draw must remain restricted to Curve Edit Mode")
+          if "pointer not in _PATH_DRAW_CACHE" in active_draw:
+              raise SystemExit("Viewport draw must not wait for cache absence before reading live data")
           if "_refresh_controller_paths_for_draw(controller) is None" not in active_draw:
               raise SystemExit("Invalid current scene data must remove stale cached overlays")
           if "_PREVIOUS_PATH_DRAW_CALLBACK()" in active_draw:
