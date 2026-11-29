@@ -5,7 +5,7 @@ on:
     branches:
       - main
       - fix/registration-safe-migration-035
-      - feature/live-mio3-path-overlay-roundness-0-3-7
+      - feature/linked-visible-controllers-and-cached-overlay-0-3-8
   pull_request:
     branches:
       - main
@@ -56,7 +56,7 @@ jobs:
               print(f"Python syntax OK: {name} ({len(source.splitlines())} lines)")
 
           manifest = (out / "blender_manifest.toml").read_text(encoding="utf-8")
-          if 'id = "mio3_flex_spline"' not in manifest or 'version = "0.3.7"' not in manifest:
+          if 'id = "mio3_flex_spline"' not in manifest or 'version = "0.3.8"' not in manifest:
               raise SystemExit("Incorrect extension manifest identity/version")
 
           addon = (out / "__init__.py").read_text(encoding="utf-8")
@@ -64,7 +64,7 @@ jobs:
               raise SystemExit("Incorrect add-on version")
 
           update = json.loads(Path("update.json").read_text(encoding="utf-8"))
-          if update.get("version") != "0.3.7":
+          if update.get("version") != "0.3.8":
               raise SystemExit("Incorrect updater manifest version")
           for item in update["files"]:
               data = (root / item["path"]).read_bytes()
@@ -86,6 +86,10 @@ jobs:
               "CONTROLLER_POINTS_ONLY",
               "CONTROLLER_ROUNDNESS_MAP_VERSION",
               "def _draw_live_mio3_paths",
+              "def _update_controller_draw_cache",
+              "def _retune_bezier_handles_to_mio3_curve",
+              "CONTROLLER_LINKED_SPLINE_VERSION",
+              "POINT_UNIFORM_COLOR",
               "clamps = [2.0 *",
           )
           missing = [term for term in required if term not in core]
@@ -101,13 +105,13 @@ jobs:
           mkdir -p dist
           (
             cd dist/package
-            zip -9 -r ../mio3_flex_native_curve_link_0_3_7_blender_5_3_0.zip .
+            zip -9 -r ../mio3_flex_native_curve_link_0_3_8_blender_5_3_0.zip .
           )
 
       - name: Upload extension ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: mio3-flex-native-curve-link-0.3.7-blender-5.3.0
-          path: dist/mio3_flex_native_curve_link_0_3_7_blender_5_3_0.zip
+          name: mio3-flex-native-curve-link-0.3.8-blender-5.3.0
+          path: dist/mio3_flex_native_curve_link_0_3_8_blender_5_3_0.zip
           if-no-files-found: error
           retention-days: 14
