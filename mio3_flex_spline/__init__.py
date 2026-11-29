@@ -45,7 +45,7 @@ class MIO3S_PT_NativeCurveLink(bpy.types.Panel):
                 layout.operator(
                     "object.mio3s_detach_curve_link",
                     text="Удалить связь с Curve",
-                    icon='UNLINK',
+                    icon='UNLINKED',
                 )
             return
 
@@ -58,7 +58,7 @@ class MIO3S_PT_NativeCurveLink(bpy.types.Panel):
         row = layout.row(align=True)
         row.operator("object.mio3s_sync_controller", icon='FILE_REFRESH')
         row.operator("object.mio3s_edit_target_mesh", icon='OUTLINER_OB_MESH', text="Edit Mesh")
-        layout.operator("object.mio3s_remove_controller", icon='UNLINK')
+        layout.operator("object.mio3s_remove_controller", icon='UNLINKED')
         layout.separator()
         layout.label(text="G: перемещение контрольных точек и handles")
         layout.label(text="S: масштаб handles управляет Roundness")
@@ -67,7 +67,7 @@ class MIO3S_PT_NativeCurveLink(bpy.types.Panel):
         layout.operator(
             "object.mio3s_detach_curve_link",
             text="Отключить связь (оставить Curve)",
-            icon='UNLINK',
+            icon='UNLINKED',
         )
         layout.operator(
             "object.mio3s_remove_controller",
