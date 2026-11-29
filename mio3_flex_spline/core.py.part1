@@ -33,6 +33,7 @@ CONTROLLER_TOPOLOGY_SIGNATURE = "mio3_flex_native_topology_signature"
 CONTROLLER_LIVE = "mio3_flex_native_live"
 CONTROLLER_POINTS_ONLY = "mio3_flex_native_points_only"
 CONTROLLER_ROUNDNESS_MAP_VERSION = "mio3_flex_native_roundness_map_version"
+CONTROLLER_LINKED_SPLINE_VERSION = "mio3_flex_native_linked_spline_version"
 
 _INVALID_GROUP = 0
 _ADDON_ENABLED = False

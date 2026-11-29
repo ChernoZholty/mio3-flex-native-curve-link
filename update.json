@@ -1,32 +1,32 @@
 {
-  "version": "0.3.7",
+  "version": "0.3.8",
   "blender_version_min": "5.3.0",
   "files": [
     {
       "path": "__init__.py",
-      "sha256": "e63ea50f506154b6e175ba8efd746322a9255e50574752b10dc3a8e278620173"
+      "sha256": "17d36973e860f258cc0e53fc8a29a34b26a082b656e3f4ded74c78e53aa6729e"
     },
     {
       "path": "blender_manifest.toml",
-      "sha256": "725c00b5d64cffd12f36c957468512a536eedcd1a61da242d3f7b997c1e985f9"
+      "sha256": "a35671bff08ee900cd6c7218fe48c7aa4d0f47520a4dda735fa0d61589e12d9b"
     },
     {
       "path": "core.py.part1",
       "target": "core.py",
       "part": 1,
-      "sha256": "2a029161ad4da86d2bc9051fb66de809ceebb32babc7ea55fe2d1b179c476959"
+      "sha256": "b1ca5a02b15ea568502b25597097698bc5fae97c531034d8aad5ae3c075315cd"
     },
     {
       "path": "core.py.part2",
       "target": "core.py",
       "part": 2,
-      "sha256": "1452f3f8cef53d05201a92e6d284c3f1ccc453f2d94076945d2feb4161678915"
+      "sha256": "3cd34e9f5d5ec96dee1532f0c70f38c46f95ed53c7b705178126451b7298e27d"
     },
     {
       "path": "core.py.part3",
       "target": "core.py",
       "part": 3,
-      "sha256": "269e21845402db4155e1f4e3440e5eec40f85a7ed76fd4192e95ec6ef1d2ed88"
+      "sha256": "d3edd1de6e11a91313c060a42c62fc8dadfd7cd9bf95402850d818c02211f07a"
     },
     {
       "path": "core.py.part4",
@@ -38,7 +38,7 @@
       "path": "core.py.part5",
       "target": "core.py",
       "part": 5,
-      "sha256": "f41cb3dd434e2dbb3c590a5a59ddec12eb9533af727b9ac178bf1d8902b99a40"
+      "sha256": "0d763e9267cd3a5d20a7e9d650ddb995bc684b961d35279984a4d4c48ceb3e71"
     },
     {
       "path": "updater.py.part1",
@@ -60,11 +60,11 @@
     },
     {
       "path": "README_RU.md",
-      "sha256": "032b8a2b04808480a7b74c69ffd86a6b6e2fb8343fb280db2b094a8fbe6720ef"
+      "sha256": "e4cbc4e635f81a5c2fe71e569ea2e96b84031891afdd4cfc15dbd1b057ae2e87"
     },
     {
       "path": "CHANGELOG_RU.md",
-      "sha256": "f618f4636a3c3d28e759a83c0ec6b9bb041c3fc16d6219718ae0df5189e8469d"
+      "sha256": "14aee98a374eadcdcfde46ba54750817cc41d2ba0421e5d5587f3f16e8b03cd5"
     }
   ]
 }

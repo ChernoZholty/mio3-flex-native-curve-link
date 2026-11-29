@@ -254,6 +254,20 @@ def _sync_controller(controller, master_points=None, roundness_values=None, forc
             cumulative.append(cumulative[-1] + (Vector(b) - Vector(a)).length)
         chain_splines.append((spline_points, cumulative))
 
+    # Cache the already sampled Mio3 Flex path in target-local space. The GPU
+    # draw callback reuses these buffers instead of recalculating splines every
+    # viewport frame.
+    target_inverse = target.matrix_world.inverted_safe()
+    draw_paths_local = [
+        [tuple(target_inverse @ Vector(point)) for point in spline_points]
+        for spline_points, _cumulative in chain_splines
+    ]
+    _update_controller_draw_cache(controller, draw_paths_local, master_points)
+    # Once a real edit is detected, canonicalize Bezier handle directions to
+    # Mio3's Hermite tangents and reset the handle baseline at the measured
+    # Roundness. This is a one-shot write per edit, not a per-frame rewrite.
+    _retune_bezier_handles_to_mio3_curve(controller, master_points, roundness_values)
+
     _SYNC_LOCK = True
     try:
         changed = False

@@ -489,7 +489,7 @@ def _update_native_path_point_radii(controller, roundness_values):
 
 def _create_controller(context, target, records, clamp, segments):
     global _DIAGNOSTIC_STAGE
-    _DIAGNOSTIC_STAGE = "prepare isolated Bezier control points"
+    _DIAGNOSTIC_STAGE = "prepare linked Bezier spline"
     _diag(
         f"Создание Bezier-контроллера: target={target.name!r}, "
         f"chains={len(records)}, clamp={clamp}, segments={segments}"
@@ -499,26 +499,23 @@ def _create_controller(context, target, records, clamp, segments):
         raise ValueError("Для Bezier-контроллера требуется не менее двух управляющих точек.")
 
     handle_positions = _make_bezier_handle_positions(master_points)
-    # Mio3 Flex's original Clamp 1..2 maps to the new Roundness scale 0..1.
     initial_roundness = max(0.0, min(1.0, float(clamp) / 2.0))
     roundness_base = [initial_roundness] * len(master_points)
 
     curve_data = None
     curve_obj = None
     try:
-        _DIAGNOSTIC_STAGE = "create isolated Bezier Curve datablock"
+        _DIAGNOSTIC_STAGE = "create one connected Bezier spline"
         curve_data = bpy.data.curves.new(f"{target.name}_Mio3Flex_Controller", type='CURVE')
         curve_data.dimensions = '3D'
         curve_data.resolution_u = max(2, int(segments))
+        spline = curve_data.splines.new('BEZIER')
+        spline.bezier_points.add(len(master_points) - 1)
+        spline.resolution_u = max(2, int(segments))
 
-        # Each anchor is its own one-point Bezier spline. This keeps edit handles
-        # selectable while removing the misleading Bezier segment between anchors.
         baselines = []
-        for coordinate, handles in zip(master_points, handle_positions):
+        for point, coordinate, handles in zip(spline.bezier_points, master_points, handle_positions):
             left, right, _length = handles
-            spline = curve_data.splines.new('BEZIER')
-            spline.resolution_u = max(2, int(segments))
-            point = spline.bezier_points[0]
             point.co = coordinate
             point.handle_left_type = 'FREE'
             point.handle_right_type = 'FREE'
@@ -531,7 +528,7 @@ def _create_controller(context, target, records, clamp, segments):
             ])
 
         curve_obj = bpy.data.objects.new(f"{target.name}_Mio3Flex_Controller", curve_data)
-        collection = target.users_collection[0] if target.users_collection else context.collection
+        collection = _get_controller_collection(context)
         collection.objects.link(curve_obj)
         curve_obj.parent = target
         curve_obj.matrix_parent_inverse = Matrix.Identity(4)
@@ -539,13 +536,14 @@ def _create_controller(context, target, records, clamp, segments):
         curve_obj.show_in_front = True
         curve_obj.display_type = 'WIRE'
         curve_obj.hide_render = True
-        curve_obj.color = (0.12, 0.72, 1.0, 1.0)
+        curve_obj.color = (0.02, 0.78, 1.0, 1.0)
 
         group_id = _next_group_id(target)
         curve_obj[CONTROLLER_TAG] = True
         curve_obj["mio3_flex_native_spline_type"] = "BEZIER"
-        curve_obj[CONTROLLER_POINTS_ONLY] = True
+        curve_obj[CONTROLLER_POINTS_ONLY] = False
         curve_obj[CONTROLLER_ROUNDNESS_MAP_VERSION] = 2
+        curve_obj[CONTROLLER_LINKED_SPLINE_VERSION] = 3
         curve_obj[CONTROLLER_GROUP] = int(group_id)
         curve_obj[CONTROLLER_OFFSETS] = json.dumps(offsets, separators=(",", ":"))
         curve_obj[CONTROLLER_CLAMP] = float(clamp)
@@ -571,12 +569,16 @@ def _create_controller(context, target, records, clamp, segments):
             )
             traceback.print_exc()
 
-        _DIAGNOSTIC_STAGE = "activate Bezier controller"
+        _DIAGNOSTIC_STAGE = "activate linked Bezier controller"
         _set_active_object_mode(context, target, 'OBJECT')
+        for selected in tuple(context.selected_objects):
+            selected.select_set(False)
+        curve_obj.select_set(True)
+        context.view_layer.objects.active = curve_obj
         _set_active_object_mode(context, curve_obj, 'EDIT')
         _diag(
-            f"УСПЕХ: Bezier-контроллер создан: name={curve_obj.name!r}, "
-            f"isolated_points={len(master_points)}, mode={curve_obj.mode}"
+            f"УСПЕХ: единая Bezier Curve создана: name={curve_obj.name!r}, "
+            f"points={len(spline.bezier_points)}, collection={collection.name!r}, mode={curve_obj.mode}"
         )
         return curve_obj
     except Exception as exc:
@@ -603,57 +605,55 @@ def _create_controller(context, target, records, clamp, segments):
         raise
 
 def _ensure_nurbs_path_controller(controller):
-    """Migrate older Curve controllers to isolated Bezier points and Roundness 0..1."""
+    """Migrate older tagged controllers to one connected Bezier spline."""
     if controller.type != 'CURVE' or not controller.get(CONTROLLER_TAG, False):
         return False
     curve_data = controller.data
     if not curve_data.splines:
         return False
+
     splines = list(curve_data.splines)
-    if len(splines) != 1 and not all(s.type == 'BEZIER' for s in splines):
-        _diag(f"Миграция {controller.name!r} пропущена: смешанные типы сплайнов.")
-        return False
-
     map_version = int(controller.get(CONTROLLER_ROUNDNESS_MAP_VERSION, 1))
-    changed = False
+    linked_version = int(controller.get(CONTROLLER_LINKED_SPLINE_VERSION, 0))
 
+    try:
+        old_baselines = json.loads(controller.get(CONTROLLER_HANDLE_BASELINES, "[]"))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        old_baselines = []
+    try:
+        old_bases = json.loads(controller.get(CONTROLLER_ROUNDNESS_BASE, "[]"))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        old_bases = []
+
+    saved = []
     if all(spline.type == 'BEZIER' for spline in splines):
         old_points = [point for spline in splines for point in spline.bezier_points]
         if len(old_points) < 2:
             return False
-        try:
-            old_baselines = json.loads(controller.get(CONTROLLER_HANDLE_BASELINES, "[]"))
-        except (TypeError, ValueError, json.JSONDecodeError):
-            old_baselines = []
-        try:
-            old_bases = json.loads(controller.get(CONTROLLER_ROUNDNESS_BASE, "[]"))
-        except (TypeError, ValueError, json.JSONDecodeError):
-            old_bases = []
-
-        new_bases = []
-        new_baselines = []
-        current_roundness = []
         fallback_old_base = max(
             0.0,
             min(1.0, float(controller.get(CONTROLLER_CLAMP, 1.0)) - 1.0),
         )
+
+        new_bases = []
+        new_baselines = []
+        current_roundness = []
         for index, point in enumerate(old_points):
-            current_left = max(0.0, (point.handle_left - point.co).length)
-            current_right = max(0.0, (point.handle_right - point.co).length)
-            current_mean = (current_left + current_right) * 0.5
+            left_length = max(0.0, (point.handle_left - point.co).length)
+            right_length = max(0.0, (point.handle_right - point.co).length)
+            current_mean = (left_length + right_length) * 0.5
             if index < len(old_baselines) and len(old_baselines[index]) >= 2:
                 base_left = max(1e-6, float(old_baselines[index][0]))
                 base_right = max(1e-6, float(old_baselines[index][1]))
             else:
-                base_left = max(1e-6, current_left)
-                base_right = max(1e-6, current_right)
+                base_left = max(1e-6, left_length)
+                base_right = max(1e-6, right_length)
             old_ratio = current_mean / max(1e-6, (base_left + base_right) * 0.5)
 
             if map_version < 2:
                 old_base = float(old_bases[index]) if index < len(old_bases) else fallback_old_base
                 old_current = max(0.0, min(1.0, old_base + old_ratio - 1.0))
                 new_current = (1.0 + old_current) * 0.5
-                # Preserve the current effective Clamp at the exact same handle lengths.
                 new_base = new_current - old_ratio + 1.0
             else:
                 new_base = (
@@ -666,103 +666,105 @@ def _ensure_nurbs_path_controller(controller):
             new_bases.append(float(new_base))
             new_baselines.append([float(base_left), float(base_right)])
             current_roundness.append(float(new_current))
+            saved.append({
+                "co": point.co.copy(),
+                "left": point.handle_left.copy(),
+                "right": point.handle_right.copy(),
+                "radius": float(point.radius),
+                "tilt": float(point.tilt),
+                "weight_softbody": float(point.weight_softbody),
+            })
 
-        isolated = (
-            len(splines) == len(old_points)
-            and all(len(spline.bezier_points) == 1 for spline in splines)
-        )
-        old_coordinates = [point.co.copy() for point in old_points]
-        if not isolated:
-            saved_points = [
-                (point.co.copy(), point.handle_left.copy(), point.handle_right.copy(),
-                 point.radius, point.tilt)
-                for point in old_points
-            ]
-            for spline in list(curve_data.splines):
-                curve_data.splines.remove(spline)
-            for co, left, right, radius, tilt in saved_points:
-                spline = curve_data.splines.new('BEZIER')
-                point = spline.bezier_points[0]
-                point.co = co
+    elif len(splines) == 1 and splines[0].type in {'NURBS', 'POLY'}:
+        old = splines[0]
+        if len(old.points) < 2:
+            return False
+        coordinates = [Vector(point.co[:3]) for point in old.points]
+        handles = _make_bezier_handle_positions(coordinates)
+        new_bases = []
+        new_baselines = []
+        current_roundness = []
+        for point, handle_data in zip(old.points, handles):
+            co = Vector(point.co[:3])
+            left, right, _length = handle_data
+            old_roundness = max(0.0, min(1.0, float(point.radius) - 1.0))
+            value = (1.0 + old_roundness) * 0.5
+            new_bases.append(value)
+            current_roundness.append(value)
+            new_baselines.append([
+                max(1e-6, (left - co).length),
+                max(1e-6, (right - co).length),
+            ])
+            saved.append({
+                "co": co,
+                "left": left,
+                "right": right,
+                "radius": 1.0,
+                "tilt": 0.0,
+                "weight_softbody": 0.0,
+            })
+    else:
+        _diag(f"Миграция {controller.name!r} пропущена: неподдерживаемая структура сплайнов.")
+        return False
+
+    if len(saved) < 2:
+        return False
+
+    is_single_connected = (
+        len(splines) == 1
+        and splines[0].type == 'BEZIER'
+        and len(splines[0].bezier_points) == len(saved)
+    )
+    changed = False
+    if not is_single_connected:
+        for old_spline in list(curve_data.splines):
+            curve_data.splines.remove(old_spline)
+        spline = curve_data.splines.new('BEZIER')
+        spline.bezier_points.add(len(saved) - 1)
+        spline.resolution_u = max(2, int(curve_data.resolution_u))
+        for point, item in zip(spline.bezier_points, saved):
+            point.co = item["co"]
+            point.handle_left_type = 'FREE'
+            point.handle_right_type = 'FREE'
+            point.handle_left = item["left"]
+            point.handle_right = item["right"]
+            point.radius = item["radius"]
+            point.tilt = item["tilt"]
+            point.weight_softbody = item["weight_softbody"]
+        changed = True
+    else:
+        for point in splines[0].bezier_points:
+            left = point.handle_left.copy()
+            right = point.handle_right.copy()
+            if point.handle_left_type != 'FREE' or point.handle_right_type != 'FREE':
                 point.handle_left_type = 'FREE'
                 point.handle_right_type = 'FREE'
                 point.handle_left = left
                 point.handle_right = right
-                point.radius = radius
-                point.tilt = tilt
-            changed = True
-        else:
-            for point in old_points:
-                left = point.handle_left.copy()
-                right = point.handle_right.copy()
-                if point.handle_left_type != 'FREE' or point.handle_right_type != 'FREE':
-                    point.handle_left_type = 'FREE'
-                    point.handle_right_type = 'FREE'
-                    point.handle_left = left
-                    point.handle_right = right
-                    changed = True
-
-        curve_data.dimensions = '3D'
-        controller[CONTROLLER_HANDLE_BASELINES] = json.dumps(new_baselines, separators=(",", ":"))
-        controller[CONTROLLER_ROUNDNESS_BASE] = json.dumps(new_bases, separators=(",", ":"))
-        controller[CONTROLLER_ROUNDNESS_MAP_VERSION] = 2
-        controller[CONTROLLER_POINTS_ONLY] = True
-        controller["mio3_flex_native_spline_type"] = "BEZIER"
-        controller[CONTROLLER_PATH_SIGNATURE] = json.dumps(
-            _path_signature(old_coordinates), separators=(",", ":")
-        )
-        controller[CONTROLLER_ROUNDNESS_SIGNATURE] = json.dumps(
-            _roundness_signature(current_roundness), separators=(",", ":")
-        )
-        if map_version < 2 or not isolated:
-            changed = True
-        if changed:
-            curve_data.update_tag()
-        return changed
-
-    if len(splines) != 1 or splines[0].type not in {'NURBS', 'POLY'}:
-        return False
-    old = splines[0]
-    if len(old.points) < 2:
-        return False
-    saved = [
-        (Vector(point.co[:3]), max(0.0, min(1.0, float(point.radius) - 1.0)))
-        for point in old.points
-    ]
-    coordinates = [item[0] for item in saved]
-    handle_positions = _make_bezier_handle_positions(coordinates)
-    for spline in list(curve_data.splines):
-        curve_data.splines.remove(spline)
-
-    baselines = []
-    new_bases = []
-    for (coordinate, old_roundness), handles in zip(saved, handle_positions):
-        left, right, _length = handles
-        spline = curve_data.splines.new('BEZIER')
-        point = spline.bezier_points[0]
-        point.co = coordinate
-        point.handle_left_type = 'FREE'
-        point.handle_right_type = 'FREE'
-        point.handle_left = left
-        point.handle_right = right
-        point.radius = 1.0
-        baselines.append([
-            max(1e-6, (point.handle_left - point.co).length),
-            max(1e-6, (point.handle_right - point.co).length),
-        ])
-        new_bases.append((1.0 + old_roundness) * 0.5)
+                changed = True
 
     curve_data.dimensions = '3D'
-    curve_data.update_tag()
-    controller[CONTROLLER_HANDLE_BASELINES] = json.dumps(baselines, separators=(",", ":"))
+    controller[CONTROLLER_HANDLE_BASELINES] = json.dumps(new_baselines, separators=(",", ":"))
     controller[CONTROLLER_ROUNDNESS_BASE] = json.dumps(new_bases, separators=(",", ":"))
     controller[CONTROLLER_ROUNDNESS_MAP_VERSION] = 2
-    controller[CONTROLLER_POINTS_ONLY] = True
+    controller[CONTROLLER_POINTS_ONLY] = False
+    controller[CONTROLLER_LINKED_SPLINE_VERSION] = 3
     controller["mio3_flex_native_spline_type"] = "BEZIER"
-    controller[CONTROLLER_PATH_SIGNATURE] = json.dumps(_path_signature(coordinates), separators=(",", ":"))
-    controller[CONTROLLER_ROUNDNESS_SIGNATURE] = json.dumps(_roundness_signature(new_bases), separators=(",", ":"))
-    _diag(f"Старый контроллер {controller.name!r} преобразован в Bezier ({len(saved)} изолированных точек).")
-    return True
+    controller[CONTROLLER_PATH_SIGNATURE] = json.dumps(
+        _path_signature([item["co"] for item in saved]), separators=(",", ":")
+    )
+    controller[CONTROLLER_ROUNDNESS_SIGNATURE] = json.dumps(
+        _roundness_signature(current_roundness), separators=(",", ":")
+    )
+    if map_version < 2 or linked_version < 3:
+        changed = True
+    if changed:
+        curve_data.update_tag()
+        _diag(
+            f"Контроллер {controller.name!r} переведён на одну связанную Bezier-кривую "
+            f"({len(saved)} точек); Roundness и форма сохранены."
+        )
+    return changed
 
 def _migrate_existing_controllers():
     """Migrate tagged legacy controllers to stable FREE-handle Bezier curves."""
@@ -878,7 +880,7 @@ class OBJECT_OT_mio3s_detach_curve_link(Operator):
                     CONTROLLER_TOPOLOGY_SIGNATURE, CONTROLLER_LIVE,
                     CONTROLLER_HANDLE_BASELINES, CONTROLLER_ROUNDNESS_BASE,
                     CONTROLLER_POINTS_ONLY, CONTROLLER_ROUNDNESS_MAP_VERSION,
-                    "mio3_flex_native_spline_type", "mio3_flex_native_mapping_error",
+                    CONTROLLER_LINKED_SPLINE_VERSION, "mio3_flex_native_spline_type", "mio3_flex_native_mapping_error",
                 ):
                     if key in controller:
                         del controller[key]
@@ -901,82 +903,271 @@ if 'OBJECT_OT_mio3s_detach_curve_link' not in [cls.__name__ for cls in CLASSES]:
     CLASSES = CLASSES + (OBJECT_OT_mio3s_detach_curve_link,)
 
 
-# Persistent POST_VIEW overlay for the sampled Mio3 Flex path. The native
-# controller is made of isolated one-point Bezier splines and draws no false
-# connecting Bezier segment of its own.
-_PATH_DRAW_HANDLER = None
-_PATH_DRAW_SHADER = None
+
+def _get_controller_collection(context):
+    """Use the active Outliner collection, or create a dedicated default collection."""
+    scene_collection = context.scene.collection
+    active_layer = getattr(context.view_layer, "active_layer_collection", None)
+    active_collection = getattr(active_layer, "collection", None)
+    if active_collection is not None and active_collection != scene_collection:
+        return active_collection
+
+    collection_name = "Mio3 Flex Controllers"
+    collection = bpy.data.collections.get(collection_name)
+    if collection is None:
+        collection = bpy.data.collections.new(collection_name)
+    if scene_collection.children.get(collection.name) is None:
+        scene_collection.children.link(collection)
+    return collection
 
 
-def _controller_mio3_splines_world(controller):
-    data = _read_curve_control_data(controller)
-    if not data:
-        return []
-    master_points, roundness_values = data
+def _retune_bezier_handles_to_mio3_curve(controller, master_points, roundness_values):
+    """Align the connected Bezier handles with Mio3 tangents without moving anchors.
+
+    This runs only after a real controller edit. The measured Roundness is
+    committed as a new baseline, so the next timer tick sees no artificial
+    feedback and does not keep rewriting handles.
+    """
+    if controller.type != 'CURVE' or len(controller.data.splines) != 1:
+        return False
+    spline = controller.data.splines[0]
+    if spline.type != 'BEZIER' or len(spline.bezier_points) != len(master_points):
+        return False
+
     target = controller.mio3s_target
-    if target is None or target.type != 'MESH':
-        return []
-    try:
-        offsets_by_chain = json.loads(controller.get(CONTROLLER_OFFSETS, "[]"))
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return []
-    if not offsets_by_chain:
-        return []
+    if target is None:
+        return False
+    target_to_controller = controller.matrix_world.inverted_safe() @ target.matrix_world
+    vector_transform = target_to_controller.to_3x3()
+    coordinates = [Vector(point) for point in master_points]
+    count = len(coordinates)
+    new_baselines = []
 
-    offsets_by_chain = [
-        _resample_offset_lists(offsets, len(master_points))
-        for offsets in offsets_by_chain
+    for index, (point, coordinate) in enumerate(zip(spline.bezier_points, coordinates)):
+        if index == 0:
+            direction = coordinates[1] - coordinates[0]
+            if direction.length > 1e-10:
+                direction.normalize()
+            tangent = direction * 3e-6
+        elif index == count - 1:
+            direction = coordinates[-1] - coordinates[-2]
+            if direction.length > 1e-10:
+                direction.normalize()
+            tangent = direction * 3e-6
+        else:
+            previous = coordinates[index] - coordinates[index - 1]
+            following = coordinates[index + 1] - coordinates[index]
+            tangent = coordinates[index + 1] - coordinates[index - 1]
+            max_length = (
+                2.0 * max(0.0, min(1.0, float(roundness_values[index])))
+                * min(previous.length, following.length)
+            )
+            if tangent.length > max_length and tangent.length > 1e-10:
+                tangent *= max_length / tangent.length
+            if tangent.length < 3e-6:
+                direction = following if following.length > 1e-10 else previous
+                if direction.length > 1e-10:
+                    direction.normalize()
+                tangent = direction * 3e-6
+
+        local_offset = (vector_transform @ tangent) / 3.0
+        anchor = point.co.copy()
+        left = anchor - local_offset
+        right = anchor + local_offset
+        point.handle_left_type = 'FREE'
+        point.handle_right_type = 'FREE'
+        point.handle_left = left
+        point.handle_right = right
+        point.radius = 1.0
+        length = max(1e-6, local_offset.length)
+        new_baselines.append([length, length])
+
+    controller[CONTROLLER_HANDLE_BASELINES] = json.dumps(
+        new_baselines, separators=(",", ":")
+    )
+    controller[CONTROLLER_ROUNDNESS_BASE] = json.dumps(
+        [max(0.0, min(1.0, float(value))) for value in roundness_values],
+        separators=(",", ":"),
+    )
+    controller[CONTROLLER_POINTS_ONLY] = False
+    controller[CONTROLLER_LINKED_SPLINE_VERSION] = 3
+    controller.data.update_tag()
+    return True
+
+def _controller_bezier_points(controller):
+    if controller.type != 'CURVE':
+        return []
+    return [
+        point
+        for spline in controller.data.splines
+        if spline.type == 'BEZIER'
+        for point in spline.bezier_points
     ]
-    frames = _path_frames(master_points)
-    segments = max(1, int(controller.get(CONTROLLER_SEGMENTS, 10)))
-    result = []
-    for offsets in offsets_by_chain:
-        chain_points_local = _build_chain_control_points(master_points, frames, offsets)
-        chain_points_world = [target.matrix_world @ point for point in chain_points_local]
-        sampled = _calc_spline_points_per_point_roundness(
-            [point.to_tuple() for point in chain_points_world],
-            segments,
-            roundness_values,
-            False,
+
+
+def _update_controller_draw_cache(controller, paths_local, master_points):
+    global _DRAW_CACHE_REVISION
+    try:
+        key = controller.as_pointer()
+        bezier_points = _controller_bezier_points(controller)
+        selected = tuple(
+            bool(point.select_control_point or point.select_left_handle or point.select_right_handle)
+            for point in bezier_points
         )
-        if len(sampled) >= 2:
-            result.append(sampled)
-    return result
+        markers = [tuple(Vector(point)) for point in master_points]
+        _DRAW_CACHE_REVISION += 1
+        _PATH_DRAW_CACHE[key] = {
+            "controller": controller,
+            "target": controller.mio3s_target,
+            "paths": [list(path) for path in paths_local],
+            "markers": markers,
+            "selected": selected,
+            "color": tuple(controller.color),
+            "revision": _DRAW_CACHE_REVISION,
+        }
+        _GPU_BATCH_CACHE.pop(key, None)
+    except (ReferenceError, RuntimeError, TypeError, AttributeError) as exc:
+        _diag_once("draw_cache_update", f"Не удалось обновить GPU-кэш контроллера: {exc}")
+
+
+def _refresh_controller_draw_markers(controller, master_points):
+    global _DRAW_CACHE_REVISION
+    try:
+        key = controller.as_pointer()
+        cache = _PATH_DRAW_CACHE.get(key)
+        if cache is None:
+            return False
+        bezier_points = _controller_bezier_points(controller)
+        selected = tuple(
+            bool(point.select_control_point or point.select_left_handle or point.select_right_handle)
+            for point in bezier_points
+        )
+        markers = [tuple(Vector(point)) for point in master_points]
+        if selected == cache["selected"] and markers == cache["markers"]:
+            return False
+        _DRAW_CACHE_REVISION += 1
+        cache["selected"] = selected
+        cache["markers"] = markers
+        cache["revision"] = _DRAW_CACHE_REVISION
+        _GPU_BATCH_CACHE.pop(key, None)
+        return True
+    except (ReferenceError, RuntimeError, TypeError, AttributeError):
+        return False
+
+
+def _prune_controller_draw_cache(active_keys):
+    for key in tuple(_PATH_DRAW_CACHE):
+        if key not in active_keys:
+            _PATH_DRAW_CACHE.pop(key, None)
+            _GPU_BATCH_CACHE.pop(key, None)
+
+
+def _build_gpu_batches(key, cache):
+    global _PATH_DRAW_SHADER, _POINT_DRAW_SHADER
+    if _PATH_DRAW_SHADER is None:
+        _PATH_DRAW_SHADER = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
+    if _POINT_DRAW_SHADER is None:
+        _POINT_DRAW_SHADER = gpu.shader.from_builtin("POINT_UNIFORM_COLOR")
+
+    path_batches = [
+        batch_for_shader(_PATH_DRAW_SHADER, "LINE_STRIP", {"pos": path})
+        for path in cache["paths"]
+        if len(path) >= 2
+    ]
+    markers = cache["markers"]
+    selected = cache["selected"]
+    selected_points = [point for point, is_selected in zip(markers, selected) if is_selected]
+    normal_points = [point for point, is_selected in zip(markers, selected) if not is_selected]
+    return {
+        "revision": cache["revision"],
+        "paths": path_batches,
+        "outer_points": (
+            batch_for_shader(_POINT_DRAW_SHADER, "POINTS", {"pos": markers})
+            if markers else None
+        ),
+        "normal_points": (
+            batch_for_shader(_POINT_DRAW_SHADER, "POINTS", {"pos": normal_points})
+            if normal_points else None
+        ),
+        "selected_points": (
+            batch_for_shader(_POINT_DRAW_SHADER, "POINTS", {"pos": selected_points})
+            if selected_points else None
+        ),
+    }
 
 
 def _draw_live_mio3_paths():
-    global _PATH_DRAW_SHADER
+    global _PATH_DRAW_SHADER, _POINT_DRAW_SHADER
     try:
-        if _PATH_DRAW_SHADER is None:
-            _PATH_DRAW_SHADER = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
         viewport_size = gpu.state.viewport_get()[2:]
-        _PATH_DRAW_SHADER.bind()
-        _PATH_DRAW_SHADER.uniform_float("viewportSize", viewport_size)
-        _PATH_DRAW_SHADER.uniform_float("lineWidth", 2.0)
+        gpu.state.depth_test_set('NONE')
+        gpu.state.blend_set('ALPHA')
 
-        for controller in _controllers():
-            if (
-                not controller.get(CONTROLLER_TAG, False)
-                or not controller.mio3s_live_link
-                or controller.mode != 'EDIT'
-            ):
+        for key, cache in tuple(_PATH_DRAW_CACHE.items()):
+            controller = cache["controller"]
+            target = cache["target"]
+            try:
+                if (
+                    controller is None
+                    or target is None
+                    or not controller.get(CONTROLLER_TAG, False)
+                    or not controller.mio3s_live_link
+                    or controller.mode != 'EDIT'
+                    or not controller.visible_get()
+                    or target.mode == 'EDIT'
+                ):
+                    continue
+            except (ReferenceError, RuntimeError):
                 continue
-            target = controller.mio3s_target
-            if target is None or target.mode == 'EDIT':
-                continue
-            _PATH_DRAW_SHADER.uniform_float("color", tuple(controller.color))
-            for spline_points in _controller_mio3_splines_world(controller):
-                batch = batch_for_shader(
-                    _PATH_DRAW_SHADER,
-                    "LINE_STRIP",
-                    {"pos": spline_points},
-                )
-                batch.draw(_PATH_DRAW_SHADER)
+
+            batches = _GPU_BATCH_CACHE.get(key)
+            if batches is None or batches["revision"] != cache["revision"]:
+                batches = _build_gpu_batches(key, cache)
+                _GPU_BATCH_CACHE[key] = batches
+
+            gpu.matrix.push()
+            try:
+                gpu.matrix.multiply_matrix(target.matrix_world)
+
+                if batches["paths"]:
+                    _PATH_DRAW_SHADER.bind()
+                    _PATH_DRAW_SHADER.uniform_float("viewportSize", viewport_size)
+                    _PATH_DRAW_SHADER.uniform_float("lineWidth", 2.0)
+                    _PATH_DRAW_SHADER.uniform_float("color", (0.10, 0.72, 1.0, 1.0))
+                    for batch in batches["paths"]:
+                        batch.draw(_PATH_DRAW_SHADER)
+
+                if batches["outer_points"] is not None:
+                    _POINT_DRAW_SHADER.bind()
+                    gpu.state.point_size_set(16.0)
+                    _POINT_DRAW_SHADER.uniform_float("color", (0.015, 0.025, 0.04, 1.0))
+                    batches["outer_points"].draw(_POINT_DRAW_SHADER)
+
+                if batches["normal_points"] is not None:
+                    _POINT_DRAW_SHADER.bind()
+                    gpu.state.point_size_set(10.0)
+                    _POINT_DRAW_SHADER.uniform_float("color", (0.02, 0.88, 1.0, 1.0))
+                    batches["normal_points"].draw(_POINT_DRAW_SHADER)
+
+                if batches["selected_points"] is not None:
+                    _POINT_DRAW_SHADER.bind()
+                    gpu.state.point_size_set(11.0)
+                    _POINT_DRAW_SHADER.uniform_float("color", (1.0, 0.48, 0.04, 1.0))
+                    batches["selected_points"].draw(_POINT_DRAW_SHADER)
+            finally:
+                gpu.matrix.pop()
     except (ReferenceError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
         try:
             _diag_once("mio3_path_draw", f"Ошибка отображения кривой Mio3 Flex: {type(exc).__name__}: {exc}")
         except Exception:
             print(f"[Mio3 Flex Native Curve Link] Path draw failed: {exc}")
+    finally:
+        try:
+            gpu.state.point_size_set(1.0)
+            gpu.state.blend_set('NONE')
+            gpu.state.depth_test_set('LESS_EQUAL')
+        except (RuntimeError, AttributeError):
+            pass
 
 
 def _register_path_draw_handler():
@@ -988,7 +1179,7 @@ def _register_path_draw_handler():
 
 
 def _unregister_path_draw_handler():
-    global _PATH_DRAW_HANDLER, _PATH_DRAW_SHADER
+    global _PATH_DRAW_HANDLER, _PATH_DRAW_SHADER, _POINT_DRAW_SHADER
     if _PATH_DRAW_HANDLER is not None:
         try:
             bpy.types.SpaceView3D.draw_handler_remove(_PATH_DRAW_HANDLER, 'WINDOW')
@@ -996,3 +1187,55 @@ def _unregister_path_draw_handler():
             pass
         _PATH_DRAW_HANDLER = None
     _PATH_DRAW_SHADER = None
+    _POINT_DRAW_SHADER = None
+    _PATH_DRAW_CACHE.clear()
+    _GPU_BATCH_CACHE.clear()
+
+
+class OBJECT_OT_mio3s_select_curve_controller(Operator):
+    bl_idname = "object.mio3s_select_curve_controller"
+    bl_label = "Select Mio3 Flex Controller"
+    bl_description = "Select the linked Mio3 Flex Curve directly in the 3D View"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        if obj is None:
+            return False
+        if obj.type == 'MESH':
+            return bool(controllers_for_target(obj))
+        return obj.type == 'CURVE' and bool(obj.get(CONTROLLER_TAG, False))
+
+    def execute(self, context):
+        active = context.active_object
+        if active is not None and active.type == 'CURVE' and active.get(CONTROLLER_TAG, False):
+            controllers = [active]
+        elif active is not None and active.type == 'MESH':
+            controllers = controllers_for_target(active)
+        else:
+            controllers = []
+
+        if not controllers:
+            self.report({'WARNING'}, "Для Mesh не найден связаный Curve-контроллер.")
+            return {'CANCELLED'}
+
+        if active is not None and active.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+
+        visible_controllers = [controller for controller in controllers if controller.visible_get()]
+        if not visible_controllers:
+            self.report({'WARNING'}, "Коллекция контроллеров скрыта в Outliner. Сначала включи её глазик.")
+            return {'CANCELLED'}
+
+        for selected in tuple(context.selected_objects):
+            selected.select_set(False)
+        for controller in visible_controllers:
+            controller.select_set(True)
+        context.view_layer.objects.active = visible_controllers[0]
+        self.report({'INFO'}, f"Выбрано контроллеров: {len(visible_controllers)}")
+        return {'FINISHED'}
+
+
+if 'OBJECT_OT_mio3s_select_curve_controller' not in [cls.__name__ for cls in CLASSES]:
+    CLASSES = CLASSES + (OBJECT_OT_mio3s_select_curve_controller,)

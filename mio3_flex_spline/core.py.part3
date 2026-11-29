@@ -65,7 +65,7 @@ def _unpatch_mio3_flex():
 
 
 def _live_update_timer():
-    """Poll linked edit controllers, sync the Mesh, and redraw the true Mio3 path."""
+    """Update edited controllers at a low rate; viewport drawing uses cached GPU batches."""
     global _TIMER_REGISTERED
     if not _ADDON_ENABLED:
         _TIMER_REGISTERED = False
@@ -82,34 +82,56 @@ def _live_update_timer():
             import traceback
             traceback.print_exc()
     if _SYNC_LOCK:
-        return 0.08
+        return 0.1
 
-    has_edit_controller = False
+    redraw_needed = False
+    active_cache_keys = set()
     for controller in _controllers():
-        if not controller.mio3s_live_link or controller.mode != 'EDIT':
-            continue
-        target = controller.mio3s_target
-        if target is None or target.mode == 'EDIT':
-            continue
-        has_edit_controller = True
-        curve_data = _read_curve_control_data(controller)
-        if not curve_data:
-            continue
-        points, roundness_values = curve_data
-        if len(points) < 2:
-            continue
-        current_path_signature = json.dumps(_path_signature(points), separators=(",", ":"))
-        current_roundness_signature = json.dumps(_roundness_signature(roundness_values), separators=(",", ":"))
-        current_topology = json.dumps(_topology_signature(target.data))
-        previous_path = controller.get(CONTROLLER_PATH_SIGNATURE, "")
-        previous_roundness = controller.get(CONTROLLER_ROUNDNESS_SIGNATURE, "")
-        previous_topology = controller.get(CONTROLLER_TOPOLOGY_SIGNATURE, "")
-        if (current_path_signature != previous_path
-                or current_roundness_signature != previous_roundness
-                or current_topology != previous_topology):
-            _sync_controller(controller, points, roundness_values)
+        try:
+            if (
+                not controller.get(CONTROLLER_TAG, False)
+                or not controller.mio3s_live_link
+                or controller.mode != 'EDIT'
+                or not controller.visible_get()
+            ):
+                continue
+            target = controller.mio3s_target
+            if target is None or target.mode == 'EDIT':
+                continue
 
-    if has_edit_controller:
+            cache_key = controller.as_pointer()
+            active_cache_keys.add(cache_key)
+            curve_data = _read_curve_control_data(controller)
+            if not curve_data:
+                continue
+            points, roundness_values = curve_data
+            if len(points) < 2:
+                continue
+
+            current_path_signature = json.dumps(_path_signature(points), separators=(",", ":"))
+            current_roundness_signature = json.dumps(_roundness_signature(roundness_values), separators=(",", ":"))
+            current_topology = json.dumps(_topology_signature(target.data))
+            previous_path = controller.get(CONTROLLER_PATH_SIGNATURE, "")
+            previous_roundness = controller.get(CONTROLLER_ROUNDNESS_SIGNATURE, "")
+            previous_topology = controller.get(CONTROLLER_TOPOLOGY_SIGNATURE, "")
+            cache_missing = cache_key not in _PATH_DRAW_CACHE
+
+            if (
+                cache_missing
+                or current_path_signature != previous_path
+                or current_roundness_signature != previous_roundness
+                or current_topology != previous_topology
+            ):
+                _sync_controller(controller, points, roundness_values)
+                redraw_needed = True
+
+            if _refresh_controller_draw_markers(controller, points):
+                redraw_needed = True
+        except (ReferenceError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+            print(f"[Mio3 Flex Native Curve Link] Controller poll failed: {exc}")
+
+    _prune_controller_draw_cache(active_cache_keys)
+    if redraw_needed:
         try:
             for window in bpy.context.window_manager.windows:
                 for area in window.screen.areas:
@@ -117,7 +139,7 @@ def _live_update_timer():
                         area.tag_redraw()
         except (AttributeError, ReferenceError, RuntimeError):
             pass
-    return 0.08
+    return 0.1
 
 def register_handlers():
     global _ADDON_ENABLED, _TIMER_REGISTERED
