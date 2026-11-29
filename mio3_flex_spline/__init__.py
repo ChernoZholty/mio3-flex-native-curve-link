@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Mio3 Flex - Native Curve Link",
     "author": "OpenAI",
-    "version": (0, 3, 2),
+    "version": (0, 3, 3),
     "blender": (5, 3, 0),
     "location": "View3D > Sidebar > Mio3",
     "description": "Use a native Blender Curve to edit confirmed Mio3 Flex Path Deform control points",
@@ -40,7 +40,11 @@ class MIO3S_PT_NativeCurveLink(bpy.types.Panel):
             layout.label(text="Mesh обновляется, пока Curve редактируется.")
             return
 
-        layout.label(text="Обычная Blender Path Curve (POLY)", icon='CURVE_DATA')
+        spline_type = obj.data.splines[0].type if obj.data.splines else "NONE"
+        if spline_type == 'NURBS':
+            layout.label(text="Path: NURBS / Endpoint", icon='CURVE_DATA')
+        else:
+            layout.label(text=f"Тип сплайна: {spline_type} (ожидается NURBS)", icon='ERROR')
         layout.prop(obj, "mio3s_live_link", text="Live Link")
         row = layout.row(align=True)
         row.operator("object.mio3s_sync_controller", icon='FILE_REFRESH')
