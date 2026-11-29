@@ -164,6 +164,25 @@ def _ensure_nurbs_path_controller(controller):
     return True
 
 
+def _controllers():
+    """Yield tagged controllers safely; datablock enumeration must not break add-on timers."""
+    try:
+        objects = tuple(bpy.data.objects)
+    except Exception as exc:
+        print(
+            "[Mio3 Flex Native Curve Link] DIAG: bpy.data.objects scan failed: "
+            f"{type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
+        return
+    for obj in objects:
+        try:
+            if obj.type == 'CURVE' and obj.get(CONTROLLER_TAG, False):
+                yield obj
+        except (ReferenceError, RuntimeError):
+            continue
+
+
 def _migrate_existing_controllers():
     """Migrate legacy controllers without allowing a failed scan to break registration."""
     try:
