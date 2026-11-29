@@ -880,7 +880,7 @@ class OBJECT_OT_mio3s_detach_curve_link(Operator):
                     CONTROLLER_TOPOLOGY_SIGNATURE, CONTROLLER_LIVE,
                     CONTROLLER_HANDLE_BASELINES, CONTROLLER_ROUNDNESS_BASE,
                     CONTROLLER_POINTS_ONLY, CONTROLLER_ROUNDNESS_MAP_VERSION,
-                    "mio3_flex_native_spline_type", "mio3_flex_native_mapping_error",
+                    CONTROLLER_LINKED_SPLINE_VERSION, "mio3_flex_native_spline_type", "mio3_flex_native_mapping_error",
                 ):
                     if key in controller:
                         del controller[key]
@@ -903,82 +903,275 @@ if 'OBJECT_OT_mio3s_detach_curve_link' not in [cls.__name__ for cls in CLASSES]:
     CLASSES = CLASSES + (OBJECT_OT_mio3s_detach_curve_link,)
 
 
-# Persistent POST_VIEW overlay for the sampled Mio3 Flex path. The native
-# controller is made of isolated one-point Bezier splines and draws no false
-# connecting Bezier segment of its own.
+
+def _get_controller_collection(context):
+    """Use the active Outliner collection, or create a dedicated default collection."""
+    scene_collection = context.scene.collection
+    active_layer = getattr(context.view_layer, "active_layer_collection", None)
+    active_collection = getattr(active_layer, "collection", None)
+    if active_collection is not None and active_collection != scene_collection:
+        return active_collection
+
+    collection_name = "Mio3 Flex Controllers"
+    collection = bpy.data.collections.get(collection_name)
+    if collection is None:
+        collection = bpy.data.collections.new(collection_name)
+    if scene_collection.children.get(collection.name) is None:
+        scene_collection.children.link(collection)
+    return collection
+
+
+def _retune_bezier_handles_to_mio3_curve(controller, master_points, roundness_values):
+    """Keep the one connected Bezier spline aligned with the actual Mio3 Hermite path.
+
+    This runs only after a real controller edit. The measured Roundness is
+    committed as a new baseline, so the next timer tick sees no artificial
+    feedback and does not keep rewriting handles.
+    """
+    if controller.type != 'CURVE' or len(controller.data.splines) != 1:
+        return False
+    spline = controller.data.splines[0]
+    if spline.type != 'BEZIER' or len(spline.bezier_points) != len(master_points):
+        return False
+
+    target = controller.mio3s_target
+    if target is None:
+        return False
+    target_to_controller = controller.matrix_world.inverted_safe() @ target.matrix_world
+    coordinates = [target_to_controller @ Vector(point) for point in master_points]
+    count = len(coordinates)
+    new_baselines = []
+
+    for index, (point, coordinate) in enumerate(zip(spline.bezier_points, coordinates)):
+        if index == 0:
+            direction = coordinates[1] - coordinates[0]
+            if direction.length > 1e-10:
+                direction.normalize()
+            tangent = direction * 3e-6
+        elif index == count - 1:
+            direction = coordinates[-1] - coordinates[-2]
+            if direction.length > 1e-10:
+                direction.normalize()
+            tangent = direction * 3e-6
+        else:
+            previous = coordinates[index] - coordinates[index - 1]
+            following = coordinates[index + 1] - coordinates[index]
+            tangent = coordinates[index + 1] - coordinates[index - 1]
+            max_length = (
+                2.0 * max(0.0, min(1.0, float(roundness_values[index])))
+                * min(previous.length, following.length)
+            )
+            if tangent.length > max_length and tangent.length > 1e-10:
+                tangent *= max_length / tangent.length
+            if tangent.length < 3e-6:
+                direction = following if following.length > 1e-10 else previous
+                if direction.length > 1e-10:
+                    direction.normalize()
+                tangent = direction * 3e-6
+
+        handle_offset = tangent / 3.0
+        left = coordinate - handle_offset
+        right = coordinate + handle_offset
+        point.handle_left_type = 'FREE'
+        point.handle_right_type = 'FREE'
+        point.co = coordinate
+        point.handle_left = left
+        point.handle_right = right
+        point.radius = 1.0
+        length = max(1e-6, handle_offset.length)
+        new_baselines.append([length, length])
+
+    controller[CONTROLLER_HANDLE_BASELINES] = json.dumps(
+        new_baselines, separators=(",", ":")
+    )
+    controller[CONTROLLER_ROUNDNESS_BASE] = json.dumps(
+        [max(0.0, min(1.0, float(value))) for value in roundness_values],
+        separators=(",", ":"),
+    )
+    controller[CONTROLLER_POINTS_ONLY] = False
+    controller[CONTROLLER_LINKED_SPLINE_VERSION] = 3
+    controller.data.update_tag()
+    return True
+
+
+# The path and point markers are cached when Mesh synchronization runs.
+# The viewport draw callback only reuses GPU batches; it never resamples splines.
 _PATH_DRAW_HANDLER = None
 _PATH_DRAW_SHADER = None
+_POINT_DRAW_SHADER = None
+_PATH_DRAW_CACHE = {}
+_GPU_BATCH_CACHE = {}
+_DRAW_CACHE_REVISION = 0
 
 
-def _controller_mio3_splines_world(controller):
-    data = _read_curve_control_data(controller)
-    if not data:
+def _controller_bezier_points(controller):
+    if controller.type != 'CURVE':
         return []
-    master_points, roundness_values = data
-    target = controller.mio3s_target
-    if target is None or target.type != 'MESH':
-        return []
-    try:
-        offsets_by_chain = json.loads(controller.get(CONTROLLER_OFFSETS, "[]"))
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return []
-    if not offsets_by_chain:
-        return []
-
-    offsets_by_chain = [
-        _resample_offset_lists(offsets, len(master_points))
-        for offsets in offsets_by_chain
+    return [
+        point
+        for spline in controller.data.splines
+        if spline.type == 'BEZIER'
+        for point in spline.bezier_points
     ]
-    frames = _path_frames(master_points)
-    segments = max(1, int(controller.get(CONTROLLER_SEGMENTS, 10)))
-    result = []
-    for offsets in offsets_by_chain:
-        chain_points_local = _build_chain_control_points(master_points, frames, offsets)
-        chain_points_world = [target.matrix_world @ point for point in chain_points_local]
-        sampled = _calc_spline_points_per_point_roundness(
-            [point.to_tuple() for point in chain_points_world],
-            segments,
-            roundness_values,
-            False,
-        )
-        if len(sampled) >= 2:
-            result.append(sampled)
-    return result
+
+
+def _update_controller_draw_cache(controller, paths_local, master_points):
+    global _DRAW_CACHE_REVISION
+    try:
+        key = controller.as_pointer()
+        bezier_points = _controller_bezier_points(controller)
+        selected = tuple(bool(point.select_control_point) for point in bezier_points)
+        markers = [tuple(Vector(point)) for point in master_points]
+        _DRAW_CACHE_REVISION += 1
+        _PATH_DRAW_CACHE[key] = {
+            "controller": controller,
+            "target": controller.mio3s_target,
+            "paths": [list(path) for path in paths_local],
+            "markers": markers,
+            "selected": selected,
+            "color": tuple(controller.color),
+            "revision": _DRAW_CACHE_REVISION,
+        }
+        _GPU_BATCH_CACHE.pop(key, None)
+    except (ReferenceError, RuntimeError, TypeError, AttributeError) as exc:
+        _diag_once("draw_cache_update", f"Не удалось обновить GPU-кэш контроллера: {exc}")
+
+
+def _refresh_controller_draw_markers(controller, master_points):
+    global _DRAW_CACHE_REVISION
+    try:
+        key = controller.as_pointer()
+        cache = _PATH_DRAW_CACHE.get(key)
+        if cache is None:
+            return False
+        bezier_points = _controller_bezier_points(controller)
+        selected = tuple(bool(point.select_control_point) for point in bezier_points)
+        markers = [tuple(Vector(point)) for point in master_points]
+        if selected == cache["selected"] and markers == cache["markers"]:
+            return False
+        _DRAW_CACHE_REVISION += 1
+        cache["selected"] = selected
+        cache["markers"] = markers
+        cache["revision"] = _DRAW_CACHE_REVISION
+        _GPU_BATCH_CACHE.pop(key, None)
+        return True
+    except (ReferenceError, RuntimeError, TypeError, AttributeError):
+        return False
+
+
+def _prune_controller_draw_cache(active_keys):
+    for key in tuple(_PATH_DRAW_CACHE):
+        if key not in active_keys:
+            _PATH_DRAW_CACHE.pop(key, None)
+            _GPU_BATCH_CACHE.pop(key, None)
+
+
+def _build_gpu_batches(key, cache):
+    global _PATH_DRAW_SHADER, _POINT_DRAW_SHADER
+    if _PATH_DRAW_SHADER is None:
+        _PATH_DRAW_SHADER = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
+    if _POINT_DRAW_SHADER is None:
+        _POINT_DRAW_SHADER = gpu.shader.from_builtin("POINT_UNIFORM_COLOR")
+
+    path_batches = [
+        batch_for_shader(_PATH_DRAW_SHADER, "LINE_STRIP", {"pos": path})
+        for path in cache["paths"]
+        if len(path) >= 2
+    ]
+    markers = cache["markers"]
+    selected = cache["selected"]
+    selected_points = [point for point, is_selected in zip(markers, selected) if is_selected]
+    normal_points = [point for point, is_selected in zip(markers, selected) if not is_selected]
+    return {
+        "revision": cache["revision"],
+        "paths": path_batches,
+        "outer_points": (
+            batch_for_shader(_POINT_DRAW_SHADER, "POINTS", {"pos": markers})
+            if markers else None
+        ),
+        "normal_points": (
+            batch_for_shader(_POINT_DRAW_SHADER, "POINTS", {"pos": normal_points})
+            if normal_points else None
+        ),
+        "selected_points": (
+            batch_for_shader(_POINT_DRAW_SHADER, "POINTS", {"pos": selected_points})
+            if selected_points else None
+        ),
+    }
 
 
 def _draw_live_mio3_paths():
-    global _PATH_DRAW_SHADER
+    global _PATH_DRAW_SHADER, _POINT_DRAW_SHADER
     try:
-        if _PATH_DRAW_SHADER is None:
-            _PATH_DRAW_SHADER = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
         viewport_size = gpu.state.viewport_get()[2:]
-        _PATH_DRAW_SHADER.bind()
-        _PATH_DRAW_SHADER.uniform_float("viewportSize", viewport_size)
-        _PATH_DRAW_SHADER.uniform_float("lineWidth", 2.0)
+        gpu.state.depth_test_set('NONE')
+        gpu.state.blend_set('ALPHA')
 
-        for controller in _controllers():
-            if (
-                not controller.get(CONTROLLER_TAG, False)
-                or not controller.mio3s_live_link
-                or controller.mode != 'EDIT'
-            ):
+        for key, cache in tuple(_PATH_DRAW_CACHE.items()):
+            controller = cache["controller"]
+            target = cache["target"]
+            try:
+                if (
+                    controller is None
+                    or target is None
+                    or not controller.get(CONTROLLER_TAG, False)
+                    or not controller.mio3s_live_link
+                    or controller.mode != 'EDIT'
+                    or not controller.visible_get()
+                    or target.mode == 'EDIT'
+                ):
+                    continue
+            except (ReferenceError, RuntimeError):
                 continue
-            target = controller.mio3s_target
-            if target is None or target.mode == 'EDIT':
-                continue
-            _PATH_DRAW_SHADER.uniform_float("color", tuple(controller.color))
-            for spline_points in _controller_mio3_splines_world(controller):
-                batch = batch_for_shader(
-                    _PATH_DRAW_SHADER,
-                    "LINE_STRIP",
-                    {"pos": spline_points},
-                )
-                batch.draw(_PATH_DRAW_SHADER)
+
+            batches = _GPU_BATCH_CACHE.get(key)
+            if batches is None or batches["revision"] != cache["revision"]:
+                batches = _build_gpu_batches(key, cache)
+                _GPU_BATCH_CACHE[key] = batches
+
+            gpu.matrix.push()
+            try:
+                gpu.matrix.multiply_matrix(target.matrix_world)
+
+                if batches["paths"]:
+                    _PATH_DRAW_SHADER.bind()
+                    _PATH_DRAW_SHADER.uniform_float("viewportSize", viewport_size)
+                    _PATH_DRAW_SHADER.uniform_float("lineWidth", 2.0)
+                    _PATH_DRAW_SHADER.uniform_float("color", (0.10, 0.72, 1.0, 1.0))
+                    for batch in batches["paths"]:
+                        batch.draw(_PATH_DRAW_SHADER)
+
+                if batches["outer_points"] is not None:
+                    _POINT_DRAW_SHADER.bind()
+                    gpu.state.point_size_set(16.0)
+                    _POINT_DRAW_SHADER.uniform_float("color", (0.015, 0.025, 0.04, 1.0))
+                    batches["outer_points"].draw(_POINT_DRAW_SHADER)
+
+                if batches["normal_points"] is not None:
+                    _POINT_DRAW_SHADER.bind()
+                    gpu.state.point_size_set(10.0)
+                    _POINT_DRAW_SHADER.uniform_float("color", (0.02, 0.88, 1.0, 1.0))
+                    batches["normal_points"].draw(_POINT_DRAW_SHADER)
+
+                if batches["selected_points"] is not None:
+                    _POINT_DRAW_SHADER.bind()
+                    gpu.state.point_size_set(11.0)
+                    _POINT_DRAW_SHADER.uniform_float("color", (1.0, 0.48, 0.04, 1.0))
+                    batches["selected_points"].draw(_POINT_DRAW_SHADER)
+            finally:
+                gpu.matrix.pop()
     except (ReferenceError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
         try:
             _diag_once("mio3_path_draw", f"Ошибка отображения кривой Mio3 Flex: {type(exc).__name__}: {exc}")
         except Exception:
             print(f"[Mio3 Flex Native Curve Link] Path draw failed: {exc}")
+    finally:
+        try:
+            gpu.state.point_size_set(1.0)
+            gpu.state.blend_set('NONE')
+            gpu.state.depth_test_set('LESS_EQUAL')
+        except (RuntimeError, AttributeError):
+            pass
 
 
 def _register_path_draw_handler():
@@ -990,7 +1183,7 @@ def _register_path_draw_handler():
 
 
 def _unregister_path_draw_handler():
-    global _PATH_DRAW_HANDLER, _PATH_DRAW_SHADER
+    global _PATH_DRAW_HANDLER, _PATH_DRAW_SHADER, _POINT_DRAW_SHADER
     if _PATH_DRAW_HANDLER is not None:
         try:
             bpy.types.SpaceView3D.draw_handler_remove(_PATH_DRAW_HANDLER, 'WINDOW')
@@ -998,3 +1191,55 @@ def _unregister_path_draw_handler():
             pass
         _PATH_DRAW_HANDLER = None
     _PATH_DRAW_SHADER = None
+    _POINT_DRAW_SHADER = None
+    _PATH_DRAW_CACHE.clear()
+    _GPU_BATCH_CACHE.clear()
+
+
+class OBJECT_OT_mio3s_select_curve_controller(Operator):
+    bl_idname = "object.mio3s_select_curve_controller"
+    bl_label = "Select Mio3 Flex Controller"
+    bl_description = "Select the linked Mio3 Flex Curve directly in the 3D View"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        if obj is None:
+            return False
+        if obj.type == 'MESH':
+            return bool(controllers_for_target(obj))
+        return obj.type == 'CURVE' and bool(obj.get(CONTROLLER_TAG, False))
+
+    def execute(self, context):
+        active = context.active_object
+        if active is not None and active.type == 'CURVE' and active.get(CONTROLLER_TAG, False):
+            controllers = [active]
+        elif active is not None and active.type == 'MESH':
+            controllers = controllers_for_target(active)
+        else:
+            controllers = []
+
+        if not controllers:
+            self.report({'WARNING'}, "Для Mesh не найден связаный Curve-контроллер.")
+            return {'CANCELLED'}
+
+        if active is not None and active.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+
+        visible_controllers = [controller for controller in controllers if controller.visible_get()]
+        if not visible_controllers:
+            self.report({'WARNING'}, "Коллекция контроллеров скрыта в Outliner. Сначала включи её глазик.")
+            return {'CANCELLED'}
+
+        for selected in tuple(context.selected_objects):
+            selected.select_set(False)
+        for controller in visible_controllers:
+            controller.select_set(True)
+        context.view_layer.objects.active = visible_controllers[0]
+        self.report({'INFO'}, f"Выбрано контроллеров: {len(visible_controllers)}")
+        return {'FINISHED'}
+
+
+if 'OBJECT_OT_mio3s_select_curve_controller' not in [cls.__name__ for cls in CLASSES]:
+    CLASSES = CLASSES + (OBJECT_OT_mio3s_select_curve_controller,)
