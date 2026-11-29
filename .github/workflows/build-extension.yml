@@ -1,0 +1,105 @@
+name: Build Blender extension
+
+on:
+  push:
+    branches:
+      - main
+      - fix/registration-safe-migration-035
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Assemble and validate extension
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ROOT="mio3_flex_spline"
+          OUT="dist/package"
+          mkdir -p "$OUT"
+
+          cat "$ROOT/core.py.part1" "$ROOT/core.py.part2" "$ROOT/core.py.part3" "$ROOT/core.py.part4" "$ROOT/core.py.part5" > "$OUT/core.py"
+          cat "$ROOT/updater.py.part1" "$ROOT/updater.py.part2" "$ROOT/updater.py.part3" > "$OUT/updater.py"
+
+          cp "$ROOT/__init__.py" "$ROOT/blender_manifest.toml" "$ROOT/README_RU.md" "$ROOT/CHANGELOG_RU.md" "$OUT/"
+
+          python - <<'PY'
+          import ast
+          import hashlib
+          import json
+          from pathlib import Path
+          import re
+
+          root = Path("mio3_flex_spline")
+          out = Path("dist/package")
+
+          for name in ("__init__.py", "core.py", "updater.py"):
+              source = (out / name).read_text(encoding="utf-8")
+              ast.parse(source, filename=name)
+              print(f"Python syntax OK: {name} ({len(source.splitlines())} lines)")
+
+          manifest = (out / "blender_manifest.toml").read_text(encoding="utf-8")
+          if 'id = "mio3_flex_spline"' not in manifest or 'version = "0.3.5"' not in manifest:
+              raise SystemExit("Incorrect extension manifest identity/version")
+
+          addon = (out / "__init__.py").read_text(encoding="utf-8")
+          if '"version": (0, 3, 5)' not in addon:
+              raise SystemExit("Incorrect add-on version")
+
+          update = json.loads(Path("update.json").read_text(encoding="utf-8"))
+          if update.get("version") != "0.3.5":
+              raise SystemExit("Incorrect updater manifest version")
+          for item in update["files"]:
+              data = (root / item["path"]).read_bytes()
+              actual = hashlib.sha256(data).hexdigest()
+              if actual != item["sha256"]:
+                  raise SystemExit(f"SHA-256 mismatch: {item['path']}: {actual} != {item['sha256']}")
+          print(f"SHA-256 manifest OK: {len(update['files'])} files")
+
+          core = (out / "core.py").read_text(encoding="utf-8")
+          required = (
+              "HOOK ВЫЗВАН",
+              "HOOK УСТАНОВЛЕН",
+              "Создание контроллера начато",
+              "Не удалось создать NURBS Path",
+              "def _run_controller_migration_timer",
+          )
+          missing = [term for term in required if term not in core]
+          if missing:
+              raise SystemExit("Missing diagnostic features: " + ", ".join(missing))
+          print("Diagnostic instrumentation OK")
+          PY
+
+      - name: Build installable ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          (
+            cd dist/package
+            zip -9 -r ../mio3_flex_native_curve_link_0_3_5_blender_5_3_0.zip .
+          )
+
+      - name: Upload extension ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: mio3-flex-native-curve-link-0.3.5-blender-5.3.0
+          path: dist/mio3_flex_native_curve_link_0_3_5_blender_5_3_0.zip
+          if-no-files-found: error
+          retention-days: 14
