@@ -33,6 +33,10 @@ MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_FILES_BYTES = 8 * 1024 * 1024
 
 _STATUS = "Обновления ещё не проверялись"
+
+def get_status():
+    """Return updater status for the View3D panel."""
+    return _STATUS
 _RESULT = None
 _RESULT_LOCK = threading.Lock()
 _WORKER = None
@@ -59,7 +63,7 @@ def _local_version():
                 return _parse_version(value.strip().strip('"').strip("'"))
     except (OSError, ValueError, TypeError):
         pass
-    return (0, 3, 10)
+    return (0, 4, 1)
 
 
 def _parse_version(value):
@@ -436,7 +440,3 @@ def unregister():
         except RuntimeError:
             pass
 
-
-def get_status():
-    """Status text used by the add-on's View3D panel."""
-    return _STATUS

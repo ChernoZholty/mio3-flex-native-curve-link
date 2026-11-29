@@ -43,13 +43,18 @@ jobs:
               print(f"Python syntax OK: {name} ({len(source.splitlines())} lines)")
 
           manifest = tomllib.loads((root / "blender_manifest.toml").read_text(encoding="utf-8"))
-          if manifest.get("id") != "mio3_flex_spline" or manifest.get("version") != "0.4.0":
+          if manifest.get("id") != "mio3_flex_spline" or manifest.get("version") != "0.4.1":
               raise SystemExit("Incorrect extension identity/version")
           addon = (root / "__init__.py").read_text(encoding="utf-8")
-          if '"version": (0, 4, 0)' not in addon:
+          if '"version": (0, 4, 1)' not in addon:
               raise SystemExit("Incorrect add-on version")
           if 'globals().get("bl_info")' not in addon:
               raise SystemExit("Registration must safely handle missing legacy bl_info")
+          if 'getattr(updater, "get_status", None)' not in addon:
+              raise SystemExit("Updater status lookup must tolerate an older loaded module")
+          updater = (root / "updater.py").read_text(encoding="utf-8")
+          if "def get_status()" not in updater:
+              raise SystemExit("Updater public status API is missing")
 
           core = (root / "core.py").read_text(encoding="utf-8")
           required = (
@@ -76,7 +81,7 @@ jobs:
               raise SystemExit("Missing prototype behavior: " + ", ".join(missing))
 
           update = json.loads(Path("update.json").read_text(encoding="utf-8"))
-          if update.get("version") != "0.4.0" or not update.get("files"):
+          if update.get("version") != "0.4.1" or not update.get("files"):
               raise SystemExit("Incorrect updater manifest")
           seen = set()
           for entry in update["files"]:
@@ -99,13 +104,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          (cd mio3_flex_spline && zip -9 -r ../dist/mio3_flex_curve_mesh_lab_0_4_0_blender_5_3_0.zip .)
-          unzip -t dist/mio3_flex_curve_mesh_lab_0_4_0_blender_5_3_0.zip
+          (cd mio3_flex_spline && zip -9 -r ../dist/mio3_flex_curve_mesh_lab_0_4_1_blender_5_3_0.zip .)
+          unzip -t dist/mio3_flex_curve_mesh_lab_0_4_1_blender_5_3_0.zip
 
       - name: Upload extension ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: mio3-flex-curve-mesh-lab-0.4.0-blender-5.3.0
-          path: dist/mio3_flex_curve_mesh_lab_0_4_0_blender_5_3_0.zip
+          name: mio3-flex-curve-mesh-lab-0.4.1-blender-5.3.0
+          path: dist/mio3_flex_curve_mesh_lab_0_4_1_blender_5_3_0.zip
           if-no-files-found: error
           retention-days: 14
