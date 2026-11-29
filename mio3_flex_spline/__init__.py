@@ -9,6 +9,7 @@ bl_info = {
 }
 
 import bpy
+import traceback
 from bpy.props import BoolProperty, PointerProperty
 from . import core, updater
 
@@ -59,8 +60,14 @@ _CLASSES = (MIO3S_PT_NativeCurveLink,)
 
 
 def register():
+    print(
+        "[Mio3 Flex Native Curve Link] DIAG: register() started; "
+        f"Blender={bpy.app.version_string}, add-on={bl_info['version']}"
+    )
     updater.register()
+    print("[Mio3 Flex Native Curve Link] DIAG: updater registered")
     core.register_classes()
+    print("[Mio3 Flex Native Curve Link] DIAG: core classes registered")
     bpy.types.Object.mio3s_target = PointerProperty(type=bpy.types.Object)
     bpy.types.Object.mio3s_live_link = BoolProperty(
         name="Live Link",
@@ -75,7 +82,16 @@ def register():
     )
     for cls in _CLASSES:
         bpy.utils.register_class(cls)
-    core.register_handlers()
+    print("[Mio3 Flex Native Curve Link] DIAG: N-panel registered; calling core.register_handlers()")
+    try:
+        core.register_handlers()
+    except Exception as exc:
+        print(
+            "[Mio3 Flex Native Curve Link] DIAG: core.register_handlers() raised "
+            f"{type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
+    print("[Mio3 Flex Native Curve Link] DIAG: register() completed")
 
 
 def unregister():
