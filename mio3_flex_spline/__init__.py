@@ -1,10 +1,10 @@
 bl_info = {
     "name": "Mio3 Flex - Native Curve Link",
     "author": "OpenAI",
-    "version": (0, 3, 14),
+    "version": (0, 3, 15),
     "blender": (5, 3, 0),
     "location": "View3D > Sidebar > Mio3",
-    "description": "Independent Edge Loop Curve controls with event-driven live sync and Undo/Redo recovery",
+    "description": "Independent Edge Loop controls with scene-driven viewport drawing",
     "category": "Mesh",
 }
 
