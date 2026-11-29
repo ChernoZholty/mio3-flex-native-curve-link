@@ -1,44 +1,44 @@
 {
-  "version": "0.3.6",
+  "version": "0.3.7",
   "blender_version_min": "5.3.0",
   "files": [
     {
       "path": "__init__.py",
-      "sha256": "e3f9c471ab862914ac93d3f5d6399f2bb9b4d6f83ddbb90421687a37c4e79bcd"
+      "sha256": "e63ea50f506154b6e175ba8efd746322a9255e50574752b10dc3a8e278620173"
     },
     {
       "path": "blender_manifest.toml",
-      "sha256": "a4f9a42eaa43f0c25edae4fc23b03e69a6eedf2c893850de29822d973a027db5"
+      "sha256": "725c00b5d64cffd12f36c957468512a536eedcd1a61da242d3f7b997c1e985f9"
     },
     {
       "path": "core.py.part1",
       "target": "core.py",
       "part": 1,
-      "sha256": "67fb9a6a3d06bd61974a6b80799692ae09476bec3ac79e7c165a6563c455883e"
+      "sha256": "2a029161ad4da86d2bc9051fb66de809ceebb32babc7ea55fe2d1b179c476959"
     },
     {
       "path": "core.py.part2",
       "target": "core.py",
       "part": 2,
-      "sha256": "34ab413e27e7687d05adaa10be56f43dfa3a81ae8d4913d497ca5abf70ff057d"
+      "sha256": "1452f3f8cef53d05201a92e6d284c3f1ccc453f2d94076945d2feb4161678915"
     },
     {
       "path": "core.py.part3",
       "target": "core.py",
       "part": 3,
-      "sha256": "f8dafdd367c2290cf168d7d0d86767c13651c0c97654e7cdcfcc469629d67f53"
+      "sha256": "269e21845402db4155e1f4e3440e5eec40f85a7ed76fd4192e95ec6ef1d2ed88"
     },
     {
       "path": "core.py.part4",
       "target": "core.py",
       "part": 4,
-      "sha256": "c94d728b762d32b97ad60c58e57009785a43b7ae593af0dd5cecd51512a3dac8"
+      "sha256": "255e47bb9d7b8450b2b40561aa3310ac8e47f7859a648aeee1beebbda1c9ef7c"
     },
     {
       "path": "core.py.part5",
       "target": "core.py",
       "part": 5,
-      "sha256": "86831da3038e87d5cd7dd54f7455f33d763248a49e92c5938a867c84b4b82adf"
+      "sha256": "f41cb3dd434e2dbb3c590a5a59ddec12eb9533af727b9ac178bf1d8902b99a40"
     },
     {
       "path": "updater.py.part1",
@@ -60,11 +60,11 @@
     },
     {
       "path": "README_RU.md",
-      "sha256": "a021167e1b7a584a5f7cbec85a94a933d19aa8243e06c560a185e749dfe8408a"
+      "sha256": "032b8a2b04808480a7b74c69ffd86a6b6e2fb8343fb280db2b094a8fbe6720ef"
     },
     {
       "path": "CHANGELOG_RU.md",
-      "sha256": "9065b3d88d3df329931b7cfd545fe15f1e4bc43f67b6613142fc9e13f5e0794b"
+      "sha256": "f618f4636a3c3d28e759a83c0ec6b9bb041c3fc16d6219718ae0df5189e8469d"
     }
   ]
 }
