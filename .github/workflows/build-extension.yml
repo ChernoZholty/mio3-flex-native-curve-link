@@ -55,15 +55,15 @@ jobs:
               print(f"Python syntax OK: {name} ({len(source.splitlines())} lines)")
 
           manifest = (out / "blender_manifest.toml").read_text(encoding="utf-8")
-          if 'id = "mio3_flex_spline"' not in manifest or 'version = "0.3.5"' not in manifest:
+          if 'id = "mio3_flex_spline"' not in manifest or 'version = "0.3.6"' not in manifest:
               raise SystemExit("Incorrect extension manifest identity/version")
 
           addon = (out / "__init__.py").read_text(encoding="utf-8")
-          if '"version": (0, 3, 5)' not in addon:
+          if '"version": (0, 3, 6)' not in addon:
               raise SystemExit("Incorrect add-on version")
 
           update = json.loads(Path("update.json").read_text(encoding="utf-8"))
-          if update.get("version") != "0.3.5":
+          if update.get("version") != "0.3.6":
               raise SystemExit("Incorrect updater manifest version")
           for item in update["files"]:
               data = (root / item["path"]).read_bytes()
@@ -76,9 +76,12 @@ jobs:
           required = (
               "HOOK ВЫЗВАН",
               "HOOK УСТАНОВЛЕН",
-              "Создание контроллера начато",
-              "Не удалось создать NURBS Path",
+              "Создание Bezier-контроллера",
+              "Не удалось создать Bezier Curve",
               "def _run_controller_migration_timer",
+              "CONTROLLER_HANDLE_BASELINES",
+              "def _read_curve_control_data",
+              "object.mio3s_detach_curve_link",
           )
           missing = [term for term in required if term not in core]
           if missing:
@@ -93,13 +96,13 @@ jobs:
           mkdir -p dist
           (
             cd dist/package
-            zip -9 -r ../mio3_flex_native_curve_link_0_3_5_blender_5_3_0.zip .
+            zip -9 -r ../mio3_flex_native_curve_link_0_3_6_blender_5_3_0.zip .
           )
 
       - name: Upload extension ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: mio3-flex-native-curve-link-0.3.5-blender-5.3.0
-          path: dist/mio3_flex_native_curve_link_0_3_5_blender_5_3_0.zip
+          name: mio3-flex-native-curve-link-0.3.6-blender-5.3.0
+          path: dist/mio3_flex_native_curve_link_0_3_6_blender_5_3_0.zip
           if-no-files-found: error
           retention-days: 14

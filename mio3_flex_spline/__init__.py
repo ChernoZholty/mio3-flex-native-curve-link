@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Mio3 Flex - Native Curve Link",
     "author": "OpenAI",
-    "version": (0, 3, 5),
+    "version": (0, 3, 6),
     "blender": (5, 3, 0),
     "location": "View3D > Sidebar > Mio3",
     "description": "Use a native Blender Curve to edit confirmed Mio3 Flex Path Deform control points",
@@ -26,8 +26,8 @@ class MIO3S_PT_NativeCurveLink(bpy.types.Panel):
         obj = context.active_object
         if obj is None:
             return False
-        if obj.type == 'MESH' and obj.mode == 'EDIT':
-            return True
+        if obj.type == 'MESH':
+            return obj.mode == 'EDIT' or bool(core.controllers_for_target(obj))
         return obj.type == 'CURVE' and obj.get(core.CONTROLLER_TAG, False)
 
     def draw(self, context):
@@ -38,22 +38,42 @@ class MIO3S_PT_NativeCurveLink(bpy.types.Panel):
             layout.prop(context.window_manager, "mio3s_auto_create_controller", text="Create Native Curve on Confirm")
             layout.label(text="После подтверждения Path Deform Curve откроется в Edit Mode.")
             layout.label(text="Mesh обновляется, пока Curve редактируется.")
+            linked = core.controllers_for_target(obj)
+            if linked:
+                layout.separator()
+                layout.label(text=f"Связанные Curve: {len(linked)}")
+                layout.operator(
+                    "object.mio3s_detach_curve_link",
+                    text="Удалить связь с Curve",
+                    icon='UNLINK',
+                )
             return
 
         spline_type = obj.data.splines[0].type if obj.data.splines else "NONE"
-        if spline_type == 'NURBS':
-            layout.label(text="Path: NURBS / Endpoint", icon='CURVE_DATA')
+        if spline_type == 'BEZIER':
+            layout.label(text="Bezier Controller", icon='CURVE_DATA')
         else:
-            layout.label(text=f"Тип сплайна: {spline_type} (ожидается NURBS)", icon='ERROR')
+            layout.label(text=f"Тип сплайна: {spline_type} (ожидается Bezier)", icon='ERROR')
         layout.prop(obj, "mio3s_live_link", text="Live Link")
         row = layout.row(align=True)
         row.operator("object.mio3s_sync_controller", icon='FILE_REFRESH')
         row.operator("object.mio3s_edit_target_mesh", icon='OUTLINER_OB_MESH', text="Edit Mesh")
         layout.operator("object.mio3s_remove_controller", icon='UNLINK')
         layout.separator()
-        layout.label(text="G / S / R, selection, proportional editing")
-        layout.label(text="Alt+S: локальный Roundness выбранных точек")
-        layout.label(text="Радиус точек Curve задаёт сглаживание Mio3 Flex.")
+        layout.label(text="G: перемещение контрольных точек и handles")
+        layout.label(text="S: масштаб handles управляет Roundness")
+        layout.label(text="Live Link не перезаписывает координаты handles.")
+        layout.separator()
+        layout.operator(
+            "object.mio3s_detach_curve_link",
+            text="Отключить связь (оставить Curve)",
+            icon='UNLINK',
+        )
+        layout.operator(
+            "object.mio3s_remove_controller",
+            text="Удалить контроллер",
+            icon='TRASH',
+        )
 
 
 _CLASSES = (MIO3S_PT_NativeCurveLink,)
