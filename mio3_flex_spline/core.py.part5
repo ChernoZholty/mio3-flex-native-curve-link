@@ -2850,17 +2850,17 @@ def _refresh_controller_paths_for_draw(controller):
             or not controller.mio3s_live_link
             or not controller.visible_get()
         ):
-            return False
+            return None
         target = controller.mio3s_target
         if target is None or target.type != 'MESH' or not target.visible_get():
             return False
 
         data = _read_curve_control_data(controller)
         if not data:
-            return False
+            return None
         points, roundness = data
         if len(points) < 2:
-            return False
+            return None
 
         path_signature = json.dumps(_path_signature(points), separators=(",", ":"))
         round_signature = json.dumps(_roundness_signature(roundness), separators=(",", ":"))
@@ -2884,7 +2884,7 @@ def _refresh_controller_paths_for_draw(controller):
 
         paths_local = _sample_controller_paths_for_draw(controller, points, roundness)
         if paths_local is None:
-            return False
+            return None
         _update_controller_draw_cache(controller, paths_local, points)
         cache = _PATH_DRAW_CACHE.get(pointer)
         if cache is not None:
@@ -2901,7 +2901,7 @@ def _refresh_controller_paths_for_draw(controller):
             "frame_draw_path_refresh_015",
             f"Не удалось прочитать текущий путь сцены: {type(exc).__name__}: {exc}",
         )
-        return False
+        return None
 
 
 def _draw_live_mio3_paths():
@@ -2929,8 +2929,12 @@ def _draw_live_mio3_paths():
                     continue
 
                 pointer = controller.as_pointer()
+                # A path is considered visible only when the current Curve data
+                # can actually produce it. Invalid/empty restored data must not
+                # leave yesterday's cached line on screen.
+                if _refresh_controller_paths_for_draw(controller) is None:
+                    continue
                 active_keys.add(pointer)
-                _refresh_controller_paths_for_draw(controller)
 
                 # Rebind even when the path signature did not change: Blender
                 # may have replaced an RNA datablock as part of Undo/Redo.
@@ -3613,7 +3617,7 @@ def register_handlers():
     _schedule_controller_migration()
     _tag_all_view3d_redraw()
     _diag(
-        "0.3.14 registered: one Curve object per visible Mio3 Flex path; "
+        "0.3.15 registered: one Curve object per visible Mio3 Flex path; "
         "path-aware Select Linked/Shortest Path; viewport redraw reads current "
         "visible scene data every frame; no Undo/Redo draw callbacks."
     )
