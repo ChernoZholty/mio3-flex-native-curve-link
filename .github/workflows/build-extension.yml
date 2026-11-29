@@ -64,7 +64,7 @@ jobs:
               raise SystemExit("Incorrect extension manifest identity/version")
 
           addon = (out / "__init__.py").read_text(encoding="utf-8")
-          if '"version": (0, 3, 12)' not in addon:
+          if '"version": (0, 3, 13)' not in addon:
               raise SystemExit("Incorrect add-on version")
           if 'globals().get("bl_info")' not in addon:
               raise SystemExit("Registration does not guard missing bl_info")
@@ -111,7 +111,7 @@ jobs:
               "def _depsgraph_live_sync",
               "def _schedule_controller_restore_after_undo",
               "def _refresh_controller_paths_for_draw",
-              "def _nearest_controller_point",
+              "def _nearest_mio3_path_point",
               "def _register_mio3s_selection_keymaps",
               "curve.mio3s_select_linked",
               "curve.mio3s_select_linked_pick",
