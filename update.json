@@ -44,7 +44,7 @@
       "path": "updater.py.part1",
       "target": "updater.py",
       "part": 1,
-      "sha256": "867beb648402aed948bddfc7bbfc9a75b832870bd93bd8d0b5f4c293688075da"
+      "sha256": "fcbe0f4554fa5bf05b68e66ca47e591dd0cce1c9eaee8e213fddb403ad9ee4c2"
     },
     {
       "path": "updater.py.part2",
