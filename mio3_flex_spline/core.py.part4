@@ -219,8 +219,12 @@ def _migrate_existing_controllers():
 
 
 def _run_controller_migration_timer():
-    """Run migration after add-on registration, outside the register() call stack."""
+    """Run migration only when tagged controllers are in Object Mode."""
     try:
+        if any(controller.mode == 'EDIT' for controller in _controllers()):
+            # Changing Curve spline topology in Edit Mode is unsafe. Wait until
+            # the user leaves the old controller; keep the migration scheduled.
+            return 0.5
         _migrate_existing_controllers()
     except Exception as exc:
         # Defensive last-resort guard: migration is never allowed to unregister
