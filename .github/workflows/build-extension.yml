@@ -38,6 +38,7 @@ jobs:
           mkdir -p "$OUT"
 
           cat "$ROOT/core.py.part1" "$ROOT/core.py.part2" "$ROOT/core.py.part3" "$ROOT/core.py.part4" "$ROOT/core.py.part5" > "$OUT/core.py"
+          # Keep source-part boundaries block-complete before assembling updater.py.
           cat "$ROOT/updater.py.part1" "$ROOT/updater.py.part2" "$ROOT/updater.py.part3" > "$OUT/updater.py"
 
           cp "$ROOT/__init__.py" "$ROOT/blender_manifest.toml" "$ROOT/README_RU.md" "$ROOT/CHANGELOG_RU.md" "$OUT/"
