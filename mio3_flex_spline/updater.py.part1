@@ -1,0 +1,165 @@
+"""Lightweight GitHub updater for Mio3 Flex - Native Curve Link.
+
+The updater checks a public JSON manifest and installs a hash-verified ZIP
+package into the currently installed Blender extension directory.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import threading
+import urllib.request
+import zipfile
+from pathlib import Path, PurePosixPath
+
+import bpy
+from bpy.props import BoolProperty
+
+
+REPOSITORY = "ChernoZholty/mio3-flex-native-curve-link"
+BRANCH = "main"
+UPDATE_MANIFEST_URL = (
+    f"https://raw.githubusercontent.com/{REPOSITORY}/{BRANCH}/update.json"
+)
+USER_AGENT = "Mio3FlexNativeCurveLink-Updater/1"
+MAX_MANIFEST_BYTES = 64 * 1024
+MAX_FILE_BYTES = 2 * 1024 * 1024
+MAX_TOTAL_FILES_BYTES = 8 * 1024 * 1024
+
+_STATUS = "Обновления ещё не проверялись"
+_RESULT = None
+_RESULT_LOCK = threading.Lock()
+_WORKER = None
+_STOP = threading.Event()
+
+
+def _local_version():
+    package = sys.modules.get(__package__)
+    addon_info = getattr(package, "bl_info", None) if package is not None else None
+    if isinstance(addon_info, dict):
+        try:
+            return tuple(int(part) for part in addon_info.get("version", (0, 0, 0)))
+        except (TypeError, ValueError):
+            pass
+
+    # Blender extension imports may not expose legacy bl_info metadata in
+    # every load path. The manifest is the authoritative local version.
+    try:
+        manifest_path = Path(__file__).resolve().with_name("blender_manifest.toml")
+        manifest_text = manifest_path.read_text(encoding="utf-8")
+        for line in manifest_text.splitlines():
+            key, separator, value = line.partition("=")
+            if separator and key.strip() == "version":
+                return _parse_version(value.strip().strip('"').strip("'"))
+    except (OSError, ValueError, TypeError):
+        pass
+    return (0, 3, 10)
+
+
+def _parse_version(value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d+\.\d+\.\d+", value):
+        raise ValueError("Некорректный номер версии в update.json")
+    return tuple(int(part) for part in value.split("."))
+
+
+def _read_url(url, limit):
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": USER_AGENT, "Cache-Control": "no-cache"},
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("Скачиваемый файл превышает допустимый размер")
+    return data
+
+
+def _worker_check_and_download():
+    global _RESULT
+    try:
+        manifest_bytes = _read_url(UPDATE_MANIFEST_URL, MAX_MANIFEST_BYTES)
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
+        remote_version_text = manifest.get("version")
+        remote_version = _parse_version(remote_version_text)
+        local_version = _local_version()
+
+        if remote_version <= local_version:
+            result = {
+                "status": "up_to_date",
+                "version": remote_version_text,
+            }
+        else:
+            file_entries = manifest.get("files")
+            if not isinstance(file_entries, list) or not file_entries:
+                raise ValueError("В update.json отсутствует список файлов")
+
+            downloaded_files = {}
+            chunk_groups = {}
+            total_size = 0
+            for entry in file_entries:
+                if not isinstance(entry, dict):
+                    raise ValueError("Некорректная запись файла обновления")
+                relative_path = entry.get("path")
+                target_name = entry.get("target", relative_path)
+                expected_hash = str(entry.get("sha256", "")).lower()
+                if (
+                    not isinstance(relative_path, str)
+                    or not relative_path
+                    or "/" in relative_path
+                    or "\\" in relative_path
+                    or relative_path in (".", "..")
+                    or not isinstance(target_name, str)
+                    or not target_name
+                    or "/" in target_name
+                    or "\\" in target_name
+                    or target_name in (".", "..")
+                ):
+                    raise ValueError("Недопустимый путь файла обновления")
+                if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+                    raise ValueError(f"Некорректная SHA-256 для {relative_path}")
+
+                file_url = (
+                    f"https://raw.githubusercontent.com/{REPOSITORY}/"
+                    f"{BRANCH}/mio3_flex_spline/{relative_path}"
+                )
+                file_bytes = _read_url(file_url, MAX_FILE_BYTES)
+                if hashlib.sha256(file_bytes).hexdigest() != expected_hash:
+                    raise ValueError(f"SHA-256 не совпадает для {relative_path}")
+                total_size += len(file_bytes)
+                if total_size > MAX_TOTAL_FILES_BYTES:
+                    raise ValueError("Обновление превышает допустимый размер")
+
+                part_number = entry.get("part")
+                if part_number is None:
+                    if target_name in downloaded_files or target_name in chunk_groups:
+                        raise ValueError(f"Повторяющийся целевой файл {target_name}")
+                    downloaded_files[target_name] = file_bytes
+                else:
+                    if not isinstance(part_number, int) or part_number < 1:
+                        raise ValueError(f"Некорректный номер части {relative_path}")
+                    chunk_groups.setdefault(target_name, []).append((part_number, file_bytes))
+
+            for target_name, parts in chunk_groups.items():
+                if target_name in downloaded_files:
+                    raise ValueError(f"Целевой файл задан дважды: {target_name}")
+                parts.sort(key=lambda item: item[0])
+                indexes = [item[0] for item in parts]
+                if indexes != list(range(1, len(parts) + 1)):
+                    raise ValueError(f"В частях файла {target_name} есть пропуск")
+                downloaded_files[target_name] = b"".join(item[1] for item in parts)
+
+            result = {
+                "status": "update_available",
+                "version": remote_version_text,
+                "files": downloaded_files,
+            }
+    except Exception as exc:
+        result = {"status": "error", "message": str(exc)}
+
+    _RESULT = result

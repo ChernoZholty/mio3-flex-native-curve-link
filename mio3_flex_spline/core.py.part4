@@ -1,0 +1,316 @@
+# --- Native Blender Path (NURBS) correction and legacy-controller migration ---
+# This block intentionally overrides the 0.3.2 POLY implementation above.
+from bpy.app.handlers import persistent
+
+
+def _read_curve_control_data(controller):
+    """Read native NURBS Path control vertices and per-point roundness.
+
+    Blender's Path primitive is a NURBS spline with Endpoint enabled and
+    Curve Path enabled. Alt+S changes SplinePoint.radius, mapped to Roundness:
+    radius 1.0 -> 0.0, radius 2.0 -> 1.0.
+    """
+    if controller.type != 'CURVE' or not controller.data.splines:
+        return None
+    spline = controller.data.splines[0]
+    target = controller.mio3s_target
+    if target is None:
+        return None
+    controller_to_target = target.matrix_world.inverted_safe() @ controller.matrix_world
+    coordinates = []
+    roundness = []
+    if spline.type in {'NURBS', 'POLY'} and len(spline.points) >= 2:
+        for point in spline.points:
+            coordinates.append(controller_to_target @ Vector(point.co[:3]))
+            roundness.append(max(0.0, min(1.0, float(point.radius) - 1.0)))
+    elif spline.type == 'BEZIER' and len(spline.bezier_points) >= 2:
+        old_clamp = float(controller.get(CONTROLLER_CLAMP, 1.0))
+        legacy_roundness = max(0.0, min(1.0, old_clamp - 1.0))
+        for point in spline.bezier_points:
+            coordinates.append(controller_to_target @ Vector(point.co))
+            roundness.append(legacy_roundness)
+    else:
+        return None
+    return coordinates, roundness
+
+
+def _update_native_path_point_radii(controller, roundness_values):
+    if controller is None or controller.type != 'CURVE' or not controller.data.splines:
+        return
+    spline = controller.data.splines[0]
+    if spline.type not in {'NURBS', 'POLY'} or len(spline.points) != len(roundness_values):
+        return
+    for point, value in zip(spline.points, roundness_values):
+        point.radius = 1.0 + max(0.0, min(1.0, float(value)))
+
+
+def _create_controller(context, target, records, clamp, segments):
+    master_points, offsets = _make_master_and_offsets(records)
+    group_id = _next_group_id(target)
+    _assign_mesh_mapping(target, records, group_id)
+
+    curve_data = bpy.data.curves.new(f"{target.name}_Mio3Flex_Controller", type='CURVE')
+    curve_data.dimensions = '3D'
+    curve_data.resolution_u = max(1, int(segments))
+    # Match Blender's built-in Add > Curve > Path primitive: NURBS + Endpoint
+    # + Curve Path. POLY is just a linear polyline and is not a Path primitive.
+    curve_data.use_path = True
+    curve_data.path_duration = 100
+    spline = curve_data.splines.new('NURBS')
+    spline.points.add(len(master_points) - 1)
+    spline.order_u = min(5, max(2, len(master_points)))
+    spline.use_endpoint_u = True
+    spline.use_bezier_u = False
+    spline.use_cyclic_u = False
+    spline.resolution_u = max(1, int(segments))
+    initial_roundness = max(0.0, min(1.0, float(clamp) - 1.0))
+    for point, coordinate in zip(spline.points, master_points):
+        point.co = (float(coordinate.x), float(coordinate.y), float(coordinate.z), 1.0)
+        point.radius = 1.0 + initial_roundness
+
+    curve_obj = bpy.data.objects.new(f"{target.name}_Mio3Flex_Controller", curve_data)
+    collection = target.users_collection[0] if target.users_collection else context.collection
+    collection.objects.link(curve_obj)
+    curve_obj.parent = target
+    curve_obj.matrix_parent_inverse = Matrix.Identity(4)
+    curve_obj.matrix_basis = Matrix.Identity(4)
+    curve_obj.show_in_front = True
+    curve_obj.display_type = 'WIRE'
+    curve_obj.hide_render = True
+    curve_obj.color = (0.12, 0.72, 1.0, 1.0)
+    curve_obj[CONTROLLER_TAG] = True
+    curve_obj["mio3_flex_native_spline_type"] = "NURBS_PATH"
+    curve_obj[CONTROLLER_GROUP] = int(group_id)
+    curve_obj[CONTROLLER_OFFSETS] = json.dumps(offsets, separators=(",", ":"))
+    curve_obj[CONTROLLER_CLAMP] = float(clamp)
+    curve_obj[CONTROLLER_SEGMENTS] = int(segments)
+    curve_obj[CONTROLLER_PATH_SIGNATURE] = json.dumps(_path_signature(master_points), separators=(",", ":"))
+    curve_obj[CONTROLLER_ROUNDNESS_SIGNATURE] = json.dumps(
+        _roundness_signature([initial_roundness] * len(master_points)), separators=(",", ":")
+    )
+    curve_obj[CONTROLLER_TOPOLOGY_SIGNATURE] = json.dumps(_topology_signature(target.data))
+    curve_obj.mio3s_target = target
+    curve_obj.mio3s_live_link = True
+    _update_native_path_point_radii(curve_obj, [initial_roundness] * len(master_points))
+
+    bpy.ops.object.mode_set(mode='OBJECT')
+    bpy.ops.object.select_all(action='DESELECT')
+    curve_obj.select_set(True)
+    context.view_layer.objects.active = curve_obj
+    bpy.ops.object.mode_set(mode='EDIT')
+    return curve_obj
+
+
+def _ensure_nurbs_path_controller(controller):
+    """Convert an older tagged Bezier/POLY controller into a true Path.
+
+    Only our tagged controller objects are touched. Point count, anchor
+    coordinates and radii are preserved; Bezier handles are discarded.
+    """
+    if controller.type != 'CURVE' or not controller.get(CONTROLLER_TAG, False):
+        return False
+    curve_data = controller.data
+    old_splines = list(curve_data.splines)
+    if not old_splines:
+        return False
+
+    needs_conversion = any(spline.type != 'NURBS' for spline in old_splines)
+    if not needs_conversion:
+        changed = False
+        for spline in old_splines:
+            if not spline.use_endpoint_u or spline.use_bezier_u:
+                spline.use_endpoint_u = True
+                spline.use_bezier_u = False
+                changed = True
+        if not curve_data.use_path:
+            curve_data.use_path = True
+            changed = True
+        if changed:
+            curve_data.path_duration = max(1, int(curve_data.path_duration))
+            curve_data.update_tag()
+        return changed
+
+    saved_splines = []
+    for old in old_splines:
+        if old.type == 'BEZIER':
+            points = [(point.co.copy(), float(point.radius)) for point in old.bezier_points]
+        else:
+            points = [(Vector(point.co[:3]), float(point.radius)) for point in old.points]
+        if len(points) >= 2:
+            saved_splines.append(points)
+    if not saved_splines:
+        return False
+
+    for old in list(curve_data.splines):
+        curve_data.splines.remove(old)
+
+    for points in saved_splines:
+        spline = curve_data.splines.new('NURBS')
+        spline.points.add(len(points) - 1)
+        spline.order_u = min(5, max(2, len(points)))
+        spline.use_endpoint_u = True
+        spline.use_bezier_u = False
+        spline.use_cyclic_u = False
+        spline.resolution_u = max(1, int(curve_data.resolution_u))
+        for new_point, (coordinate, radius) in zip(spline.points, points):
+            new_point.co = (float(coordinate.x), float(coordinate.y), float(coordinate.z), 1.0)
+            new_point.radius = max(0.0, float(radius))
+
+    curve_data.dimensions = '3D'
+    curve_data.use_path = True
+    curve_data.path_duration = max(1, int(curve_data.path_duration))
+    curve_data.update_tag()
+    controller["mio3_flex_native_spline_type"] = "NURBS_PATH"
+    return True
+
+
+def _controllers():
+    """Yield tagged controllers safely; datablock enumeration must not break add-on timers."""
+    try:
+        objects = tuple(bpy.data.objects)
+    except Exception as exc:
+        print(
+            "[Mio3 Flex Native Curve Link] DIAG: bpy.data.objects scan failed: "
+            f"{type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
+        return
+    for obj in objects:
+        try:
+            if obj.type == 'CURVE' and obj.get(CONTROLLER_TAG, False):
+                yield obj
+        except (ReferenceError, RuntimeError):
+            continue
+
+
+def _migrate_existing_controllers():
+    """Migrate legacy controllers without allowing a failed scan to break registration."""
+    try:
+        # Materialize the iterator separately: Blender can temporarily reject access
+        # to datablock collections while an extension or file is being initialized.
+        controllers = tuple(_controllers())
+    except Exception as exc:
+        print(
+            "[Mio3 Flex Native Curve Link] Legacy controller scan failed; "
+            f"the add-on remains enabled: {type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
+        return 0
+
+    migrated = 0
+    for controller in controllers:
+        try:
+            if _ensure_nurbs_path_controller(controller):
+                migrated += 1
+        except Exception as exc:
+            try:
+                controller_name = controller.name
+            except Exception:
+                controller_name = "<removed controller>"
+            print(
+                "[Mio3 Flex Native Curve Link] Controller migration failed for "
+                f"{controller_name}: {type(exc).__name__}: {exc}"
+            )
+            traceback.print_exc()
+
+    if migrated:
+        print(f"[Mio3 Flex Native Curve Link] Migrated {migrated} controller(s) to NURBS Path.")
+    return migrated
+
+
+def _run_controller_migration_timer():
+    """Run migration only when tagged controllers are in Object Mode."""
+    try:
+        if any(controller.mode == 'EDIT' for controller in _controllers()):
+            # Changing Curve spline topology in Edit Mode is unsafe. Wait until
+            # the user leaves the old controller; keep the migration scheduled.
+            return 0.5
+        _migrate_existing_controllers()
+    except Exception as exc:
+        # Defensive last-resort guard: migration is never allowed to unregister
+        # the add-on or prevent the Mio3 Flex operator hook from being installed.
+        print(
+            "[Mio3 Flex Native Curve Link] Unexpected migration error; "
+            f"the add-on remains enabled: {type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
+    return None
+
+
+def _schedule_controller_migration():
+    """Schedule an isolated migration pass on Blender's main thread."""
+    try:
+        if not bpy.app.timers.is_registered(_run_controller_migration_timer):
+            bpy.app.timers.register(_run_controller_migration_timer, first_interval=0.5)
+    except Exception as exc:
+        print(
+            "[Mio3 Flex Native Curve Link] Could not schedule legacy migration; "
+            f"the add-on remains enabled: {type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
+
+
+@persistent
+def _migrate_controllers_after_file_load(_unused):
+    # A .blend may finish loading after the extension itself was registered.
+    _schedule_controller_migration()
+
+
+_register_handlers_before_nurbs_path = register_handlers
+_unregister_handlers_before_nurbs_path = unregister_handlers
+
+
+def register_handlers():
+    print("[Mio3 Flex Native Curve Link] DIAG: register_handlers entered")
+    try:
+        _register_path_draw_handler()
+        print("[Mio3 Flex Native Curve Link] DIAG: Mio3 path draw handler registered")
+    except Exception as exc:
+        print(
+            "[Mio3 Flex Native Curve Link] DIAG: path draw handler registration failed: "
+            f"{type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
+
+    try:
+        _register_handlers_before_nurbs_path()
+        print("[Mio3 Flex Native Curve Link] DIAG: base handlers registered")
+    except Exception as exc:
+        print(
+            "[Mio3 Flex Native Curve Link] DIAG: base handler registration failed; "
+            f"trying to keep add-on enabled: {type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
+        try:
+            global _ADDON_ENABLED, _TIMER_REGISTERED
+            _ADDON_ENABLED = True
+            if not bpy.app.timers.is_registered(_live_update_timer):
+                bpy.app.timers.register(_live_update_timer, first_interval=0.15, persistent=True)
+            _TIMER_REGISTERED = True
+        except Exception:
+            traceback.print_exc()
+
+    try:
+        if _migrate_controllers_after_file_load not in bpy.app.handlers.load_post:
+            bpy.app.handlers.load_post.append(_migrate_controllers_after_file_load)
+        print("[Mio3 Flex Native Curve Link] DIAG: load_post migration handler registered")
+    except Exception as exc:
+        print(
+            "[Mio3 Flex Native Curve Link] DIAG: could not register load_post handler: "
+            f"{type(exc).__name__}: {exc}"
+        )
+        traceback.print_exc()
+
+    _schedule_controller_migration()
+
+def unregister_handlers():
+    try:
+        if bpy.app.timers.is_registered(_run_controller_migration_timer):
+            bpy.app.timers.unregister(_run_controller_migration_timer)
+    except (ValueError, RuntimeError):
+        pass
+    if _migrate_controllers_after_file_load in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_migrate_controllers_after_file_load)
+    _unregister_handlers_before_nurbs_path()
+    _unregister_path_draw_handler()
+

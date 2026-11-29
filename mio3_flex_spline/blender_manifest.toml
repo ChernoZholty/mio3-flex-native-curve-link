@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 id = "mio3_flex_spline"
-version = "0.4.1"
-name = "Mio3 Flex - Curve Mesh Lab"
-tagline = "Independent curve controllers with selection-driven shared paths"
-maintainer = "ChernoZholty"
+version = "0.3.10"
+name = "Mio3 Flex - Native Curve Link"
+tagline = "Point-only Bezier controls with cached Mio3 Flex path overlay"
+maintainer = "OpenAI"
 type = "add-on"
 tags = ["Mesh", "Modeling", "Curve"]
 blender_version_min = "5.3.0"
