@@ -81,7 +81,7 @@ jobs:
               raise SystemExit("Missing prototype behavior: " + ", ".join(missing))
 
           update = json.loads(Path("update.json").read_text(encoding="utf-8"))
-          if update.get("version") != "0.4.0" or not update.get("files"):
+          if update.get("version") != "0.4.1" or not update.get("files"):
               raise SystemExit("Incorrect updater manifest")
           seen = set()
           for entry in update["files"]:
