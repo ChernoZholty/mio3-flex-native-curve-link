@@ -38,7 +38,7 @@
       "path": "core.py.part5",
       "target": "core.py",
       "part": 5,
-      "sha256": "3a434d9a3e37d05ff96e927f3a10711c195aba1f1f67e18e93524a4a110f6b95"
+      "sha256": "f09ba2bade7d3c87306a23882453f3e73c5f0c31ccda591d18f004a8956b2b21"
     },
     {
       "path": "updater.py.part1",
@@ -60,11 +60,11 @@
     },
     {
       "path": "README_RU.md",
-      "sha256": "4dd223a05333a400f46b49d97ae50e2fe954a4ec4f1e401fc2f3a408300011e1"
+      "sha256": "24d843a3d5342db9025d0b636d137738143e8d442af71256bb27ac1c5221b406"
     },
     {
       "path": "CHANGELOG_RU.md",
-      "sha256": "3a124aea9db07ee6ca0a03f0bde621ff1d89dae905dfcc407d288ff24a690847"
+      "sha256": "7e1a675edca800cfb017109e8d3278d98c0ecee19acd0e550ab9491d298849fc"
     }
   ]
 }
