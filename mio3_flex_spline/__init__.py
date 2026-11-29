@@ -1,0 +1,96 @@
+bl_info = {
+    "name": "Mio3 Flex - Native Curve Link",
+    "author": "OpenAI",
+    "version": (0, 3, 2),
+    "blender": (5, 3, 0),
+    "location": "View3D > Sidebar > Mio3",
+    "description": "Use a native Blender Curve to edit confirmed Mio3 Flex Path Deform control points",
+    "category": "Mesh",
+}
+
+import bpy
+from bpy.props import BoolProperty, PointerProperty
+from . import core, updater
+
+
+class MIO3S_PT_NativeCurveLink(bpy.types.Panel):
+    bl_label = "Mio3 Flex - Native Curve Link"
+    bl_idname = "MIO3S_PT_native_curve_link"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = 'Mio3'
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        if obj is None:
+            return False
+        if obj.type == 'MESH' and obj.mode == 'EDIT':
+            return True
+        return obj.type == 'CURVE' and obj.get(core.CONTROLLER_TAG, False)
+
+    def draw(self, context):
+        layout = self.layout
+        obj = context.active_object
+        updater.draw_update_ui(layout, context)
+        if obj.type == 'MESH':
+            layout.label(text="Path Deform сначала создаёт сплайн Mio3 Flex.")
+            layout.prop(context.window_manager, "mio3s_auto_create_controller", text="Create Native Curve on Confirm")
+            layout.label(text="После подтверждения Path Deform Curve откроется в Edit Mode.")
+            layout.label(text="Mesh обновляется, пока Curve редактируется.")
+            return
+
+        layout.label(text="Обычная Blender Path Curve (POLY)", icon='CURVE_DATA')
+        layout.prop(obj, "mio3s_live_link", text="Live Link")
+        row = layout.row(align=True)
+        row.operator("object.mio3s_sync_controller", icon='FILE_REFRESH')
+        row.operator("object.mio3s_edit_target_mesh", icon='OUTLINER_OB_MESH', text="Edit Mesh")
+        layout.operator("object.mio3s_remove_controller", icon='UNLINK')
+        layout.separator()
+        layout.label(text="G / S / R, selection, proportional editing")
+        layout.label(text="Alt+S: локальный Roundness выбранных точек")
+        layout.label(text="Радиус точек Curve задаёт сглаживание Mio3 Flex.")
+
+
+_CLASSES = (MIO3S_PT_NativeCurveLink,)
+
+
+def register():
+    updater.register()
+    core.register_classes()
+    bpy.types.Object.mio3s_target = PointerProperty(type=bpy.types.Object)
+    bpy.types.Object.mio3s_live_link = BoolProperty(
+        name="Live Link",
+        description="Update the target Mesh while this controller Curve is in Edit Mode",
+        get=core.get_live_link,
+        set=core.set_live_link,
+    )
+    bpy.types.WindowManager.mio3s_auto_create_controller = BoolProperty(
+        name="Create Native Curve on Confirm",
+        description="After confirming Mio3 Flex Path Deform, create a native Curve with the same control points",
+        default=True,
+    )
+    for cls in _CLASSES:
+        bpy.utils.register_class(cls)
+    core.register_handlers()
+
+
+def unregister():
+    updater.unregister()
+    core.unregister_handlers()
+    for cls in reversed(_CLASSES):
+        try:
+            bpy.utils.unregister_class(cls)
+        except RuntimeError:
+            pass
+    if hasattr(bpy.types.WindowManager, "mio3s_auto_create_controller"):
+        del bpy.types.WindowManager.mio3s_auto_create_controller
+    if hasattr(bpy.types.Object, "mio3s_live_link"):
+        del bpy.types.Object.mio3s_live_link
+    if hasattr(bpy.types.Object, "mio3s_target"):
+        del bpy.types.Object.mio3s_target
+    core.unregister_classes()
+
+
+if __name__ == "__main__":
+    register()

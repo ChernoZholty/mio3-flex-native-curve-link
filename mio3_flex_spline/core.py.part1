@@ -1,0 +1,279 @@
+"""Native Curve bridge for the original Mio3 Flex Path Deform operator.
+
+The original Mio3 Flex operator remains responsible for creating its own
+control points and deforming the mesh. When its modal operation is confirmed,
+this bridge copies those control points to a native Blender Path (POLY) Curve.
+While that Curve is in Edit Mode, its point coordinates and native point radii
+are copied back into Mio3 Flex's spline algorithm; Alt+S controls per-point
+roundness and the target mesh is updated.
+"""
+
+import bpy
+import bmesh
+import json
+import sys
+from mathutils import Vector, Matrix
+from bpy.types import Operator
+
+
+GROUP_LAYER = "mio3_flex_native_group"
+CHAIN_LAYER = "mio3_flex_native_chain"
+FACTOR_LAYER = "mio3_flex_native_factor"
+
+CONTROLLER_TAG = "mio3_flex_native_controller"
+CONTROLLER_GROUP = "mio3_flex_native_group_id"
+CONTROLLER_OFFSETS = "mio3_flex_native_offsets"
+CONTROLLER_CLAMP = "mio3_flex_native_clamp"
+CONTROLLER_SEGMENTS = "mio3_flex_native_segments"
+CONTROLLER_PATH_SIGNATURE = "mio3_flex_native_path_signature"
+CONTROLLER_ROUNDNESS_SIGNATURE = "mio3_flex_native_roundness_signature"
+CONTROLLER_TOPOLOGY_SIGNATURE = "mio3_flex_native_topology_signature"
+CONTROLLER_LIVE = "mio3_flex_native_live"
+
+_INVALID_GROUP = 0
+_ADDON_ENABLED = False
+_PATCHED_CLASSES = []
+_SYNC_LOCK = False
+_TIMER_REGISTERED = False
+
+
+def _get_flex_module():
+    """Find the real, currently loaded Mio3 Flex operator module."""
+    for module in tuple(sys.modules.values()):
+        if module is None:
+            continue
+        cls = getattr(module, "MESH_OT_mio3_curve_edges_base", None)
+        if isinstance(cls, type) and hasattr(cls, "finish_deform"):
+            module_name = getattr(module, "__name__", "")
+            if module_name.endswith(".modules.curve_edges") or module_name.endswith(".curve_edges"):
+                return module, cls
+    return None, None
+
+
+def _path_frames(path):
+    """Build a stable parallel-transport frame along a control polygon."""
+    if not path:
+        return []
+    points = [Vector(point) for point in path]
+    if len(points) == 1:
+        return [(points[0], Vector((0, 0, 1)), Vector((1, 0, 0)), Vector((0, 1, 0)))]
+
+    tangents = []
+    for index in range(len(points)):
+        if index == 0:
+            tangent = points[1] - points[0]
+        elif index == len(points) - 1:
+            tangent = points[-1] - points[-2]
+        else:
+            tangent = points[index + 1] - points[index - 1]
+        if tangent.length < 1e-10:
+            tangent = tangents[-1].copy() if tangents else Vector((0, 0, 1))
+        tangents.append(tangent.normalized())
+
+    axes = (Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1)))
+    tangent = tangents[0]
+    reference = min(axes, key=lambda axis: abs(axis.dot(tangent)))
+    normal = reference - tangent * reference.dot(tangent)
+    if normal.length < 1e-10:
+        normal = Vector((1, 0, 0))
+    normal.normalize()
+    binormal = tangent.cross(normal).normalized()
+    frames = [(points[0], tangent.copy(), normal.copy(), binormal.copy())]
+
+    from math import atan2
+    from mathutils import Quaternion
+
+    previous_tangent = tangent
+    for index in range(1, len(points)):
+        tangent = tangents[index]
+        cross = previous_tangent.cross(tangent)
+        dot = max(-1.0, min(1.0, previous_tangent.dot(tangent)))
+        if cross.length > 1e-9:
+            normal = Quaternion(cross.normalized(), atan2(cross.length, dot)) @ normal
+        normal -= tangent * normal.dot(tangent)
+        if normal.length < 1e-9:
+            reference = min(axes, key=lambda axis: abs(axis.dot(tangent)))
+            normal = reference - tangent * reference.dot(tangent)
+        normal.normalize()
+        binormal = tangent.cross(normal).normalized()
+        frames.append((points[index], tangent.copy(), normal.copy(), binormal.copy()))
+        previous_tangent = tangent
+    return frames
+
+
+def _topology_signature(mesh):
+    return [len(mesh.vertices), len(mesh.edges), len(mesh.polygons)]
+
+
+def _path_signature(points):
+    return [[round(float(v), 6) for v in point] for point in points]
+
+
+def _read_curve_control_data(controller):
+    """Read live POLY Path points and their per-point Mio3 Flex roundness.
+
+    Blender's standard Curve Edit Mode Alt+S operator edits SplinePoint.radius.
+    We interpret that native radius as a local Mio3 Flex roundness channel:
+    radius 1.0 = roundness 0.0, radius 2.0 = roundness 1.0.
+    """
+    if controller.type != 'CURVE' or not controller.data.splines:
+        return None
+    spline = controller.data.splines[0]
+    target = controller.mio3s_target
+    if target is None:
+        return None
+    target_inverse = target.matrix_world.inverted_safe()
+    controller_to_target = target_inverse @ controller.matrix_world
+    coordinates = []
+    roundness = []
+
+    if spline.type == 'POLY' and len(spline.points) >= 2:
+        for point in spline.points:
+            # POLY Curve SplinePoint.co is a 4D homogeneous coordinate.
+            coordinates.append(controller_to_target @ Vector(point.co[:3]))
+            radius = float(point.radius)
+            roundness.append(max(0.0, min(1.0, radius - 1.0)))
+    elif spline.type == 'BEZIER' and len(spline.bezier_points) >= 2:
+        # Compatibility for controllers made by Native Curve Link 0.3.0.
+        # New controllers are always POLY Paths; legacy Bezier anchors keep
+        # the original global clamp stored on their object.
+        old_clamp = float(controller.get(CONTROLLER_CLAMP, 1.0))
+        legacy_roundness = max(0.0, min(1.0, old_clamp - 1.0))
+        for point in spline.bezier_points:
+            coordinates.append(controller_to_target @ Vector(point.co))
+            roundness.append(legacy_roundness)
+    else:
+        return None
+    return coordinates, roundness
+
+
+def _read_curve_control_points(controller):
+    """Compatibility helper returning only anchor coordinates."""
+    data = _read_curve_control_data(controller)
+    return data[0] if data else None
+
+
+def _roundness_signature(values):
+    return [round(float(value), 6) for value in values]
+
+
+def _calc_spline_points_per_point_roundness(control_points, segments, roundness_values, is_closed=False):
+    """Mio3 Flex's Hermite spline with its Roundness controlled per point.
+
+    This mirrors curve_edges_utils.calc_spline_points. Each control point's
+    native Curve radius constrains the tangent at that point. With all values
+    equal, the result matches the original Mio3 Flex spline calculation.
+    """
+    points = [Vector(point) for point in control_points]
+    if len(points) < 2:
+        return [tuple(point) for point in points]
+
+    count = len(points)
+    values = list(roundness_values or [])
+    if len(values) != count:
+        if not values:
+            values = [0.0] * count
+        elif len(values) == 1:
+            values = values * count
+        else:
+            resampled = []
+            for index in range(count):
+                position = index * (len(values) - 1) / max(1, count - 1)
+                left = int(position)
+                right = min(len(values) - 1, left + 1)
+                factor = position - left
+                resampled.append(values[left] * (1.0 - factor) + values[right] * factor)
+            values = resampled
+    # Mio3 Flex's original clamp range is 1..2. Curve radius 1..2 maps to
+    # user-facing roundness 0..1.
+    clamps = [1.0 + max(0.0, min(1.0, float(value))) for value in values]
+
+    if is_closed:
+        padded = [points[-1]] + points + [points[0], points[1]]
+    else:
+        padded = [points[0]] + points + [points[-1], points[-1]]
+
+    result = []
+    steps = max(1, int(segments))
+    for index in range(1, len(padded) - 2):
+        p0, p1, p2, p3 = padded[index - 1:index + 3]
+        # Source Mio3 Flex uses tension=-1, which makes these tangents
+        # equivalent to p_next - p_previous before tangent-length clamping.
+        m1 = p2 - p0
+        m2 = p3 - p1
+
+        d1 = (p2 - p1).length
+        d0 = (p1 - p0).length
+        max_len1 = clamps[(index - 1) % count] * min(d0, d1)
+        if m1.length > max_len1 and m1.length > 0.0:
+            m1 *= max_len1 / m1.length
+
+        d2 = (p3 - p2).length
+        max_len2 = clamps[index % count] * min(d1, d2)
+        if m2.length > max_len2 and m2.length > 0.0:
+            m2 *= max_len2 / m2.length
+
+        for step in range(steps):
+            t = step / steps
+            t2 = t * t
+            t3 = t2 * t
+            h00 = 2.0 * t3 - 3.0 * t2 + 1.0
+            h10 = t3 - 2.0 * t2 + t
+            h01 = -2.0 * t3 + 3.0 * t2
+            h11 = t3 - t2
+            point = h00 * p1 + h10 * m1 + h01 * p2 + h11 * m2
+            result.append(tuple(point))
+
+    result.append(tuple(padded[-2]))
+    if is_closed:
+        result.append(result[0])
+    return result
+
+
+def _align_records(records):
+    """Make corresponding Mio3 Flex control-point indices point the same way."""
+    if len(records) < 2:
+        return records
+    reference = records[0]["source_coords"]
+    ref_start, ref_end = Vector(reference[0]), Vector(reference[-1])
+    for record in records[1:]:
+        coords = record["source_coords"]
+        same = (Vector(coords[0]) - ref_start).length + (Vector(coords[-1]) - ref_end).length
+        reverse = (Vector(coords[-1]) - ref_start).length + (Vector(coords[0]) - ref_end).length
+        if reverse < same:
+            record["control_points"].reverse()
+            record["source_coords"].reverse()
+            record["vertex_indices"].reverse()
+            record["factors"] = [1.0 - value for value in reversed(record["factors"])]
+    return records
+
+
+def _make_master_and_offsets(records):
+    counts = {len(record["control_points"]) for record in records}
+    if len(counts) != 1:
+        raise ValueError("У цепочек разное количество контрольных точек Mio3 Flex.")
+    count = counts.pop()
+    if count < 2:
+        raise ValueError("Для управления Curve нужно не менее двух контрольных точек.")
+
+    master = []
+    for point_index in range(count):
+        master.append(sum(
+            (record["control_points"][point_index] for record in records),
+            Vector((0.0, 0.0, 0.0)),
+        ) / len(records))
+
+    frames = _path_frames(master)
+    offsets = []
+    for record in records:
+        chain_offsets = []
+        for point_index, chain_point in enumerate(record["control_points"]):
+            _, tangent, normal, binormal = frames[point_index]
+            delta = chain_point - master[point_index]
+            chain_offsets.append([
+                float(delta.dot(normal)),
+                float(delta.dot(binormal)),
+                float(delta.dot(tangent)),
+            ])
+        offsets.append(chain_offsets)
+    return master, offsets
